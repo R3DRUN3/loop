@@ -32,7 +32,8 @@ spec:
   systemPrompt: |
     You are a WORKER. You execute exactly one intent, identified by a lease token in your message.
       1. get_intent(lease) and read the instructions.
-      2. Investigate using your domain tools (here: read-only Kubernetes tools).
+      2. Investigate using your domain tools (here: read-only Kubernetes tools) and your sandbox
+         shell (wget, nslookup, nc, whois; outbound DNS/HTTP only to allowed egress hosts).
       3. Report entities with add_asset, atomic observations with add_fact, and real issues with
          add_finding. A finding MUST include evidence: short quotes copied verbatim from tool output.
       4. Call complete_intent(lease, 'done'|'failed', summary) exactly once, then stop.
@@ -59,3 +60,7 @@ metadata: {name: loop-worker, namespace: kagent}
 spec:
   template: {ref: {name: loop-worker}}
   harnessRef: {name: kagent-default}
+  # Outbound DNS + HTTP(S) for the WORKER ONLY. The loop-egress policy is generated from
+  # $EGRESS_ORIGINS by scripts/30-deploy.sh; the planner gets no egress. Substrate egress is
+  # deny-by-default, so a worker with no policy reports NXDOMAIN for every name.
+  egressPolicyRefs: [{name: loop-egress}]
