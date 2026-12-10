@@ -1,0 +1,44 @@
+# scand: nmap MCP server. A normal pod (not a substrate actor), so it has full pod networking
+# and can run real scans (SYN/UDP/connect) against any reachable host. The worker calls it as an
+# MCP tool (auto-allowed, like graphd/fetchd) -- no EgressPolicy involved. See app/loopkit/scand.py.
+# NOTE: no target allowlist yet (testing); scope it with SCAND_ALLOW before real engagements.
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: scand, namespace: kagent}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: scand}}
+  template:
+    metadata: {labels: {app: scand}}
+    spec:
+      # Resolve external scan targets by name (cluster DNS ClusterIP is unreachable over UDP here).
+      dnsPolicy: None
+      dnsConfig:
+        nameservers: ["1.1.1.1", "1.0.0.1"]
+      containers:
+        - name: scand
+          image: scand:dev
+          imagePullPolicy: IfNotPresent
+          command: ["python", "-m", "loopkit.scand"]
+          env:
+            - {name: PORT, value: "8080"}
+          ports: [{containerPort: 8080}]
+          readinessProbe: {httpGet: {path: /healthz, port: 8080}}
+          securityContext:
+            capabilities:
+              add: ["NET_RAW", "NET_ADMIN"]   # SYN/UDP/OS-detection need raw sockets
+---
+apiVersion: v1
+kind: Service
+metadata: {name: scand, namespace: kagent}
+spec:
+  selector: {app: scand}
+  ports: [{port: 8080, targetPort: 8080}]
+---
+apiVersion: api.kagent.dev/v1alpha3
+kind: RemoteMCPServer
+metadata: {name: scand, namespace: kagent}
+spec:
+  description: Run nmap network scans on behalf of a sandboxed worker
+  protocol: STREAMABLE_HTTP
+  url: http://scand.kagent.svc.cluster.local:8080/mcp

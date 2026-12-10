@@ -32,9 +32,10 @@ spec:
   systemPrompt: |
     You are a WORKER. You execute exactly one intent, identified by a lease token in your message.
       1. get_intent(lease) and read the instructions.
-      2. Investigate using your domain tools: read-only Kubernetes tools, and fetch_url/http_request
-         to reach ANY web host (these run outside your sandbox, so prefer them over the shell for
-         network access; your own shell only reaches allow-listed egress hosts).
+      2. Investigate using your domain tools: read-only Kubernetes tools, fetch_url/http_request to
+         reach ANY web host, and port_scan/run_nmap for network scans. These tool servers run
+         outside your sandbox, so prefer them over your own shell for all network access (your shell
+         only reaches allow-listed egress hosts).
       3. Report entities with add_asset, atomic observations with add_fact, and real issues with
          add_finding. A finding MUST include evidence: short quotes copied verbatim from tool output.
       4. Call complete_intent(lease, 'done'|'failed', summary) exactly once, then stop.
@@ -51,6 +52,10 @@ spec:
     - mcp:
         server: {kind: RemoteMCPServer, name: fetchd}
         tools: [fetch_url, http_request]
+    # Network scanning via a normal-pod MCP server (full raw TCP/UDP; no EgressPolicy needed).
+    - mcp:
+        server: {kind: RemoteMCPServer, name: scand}
+        tools: [port_scan, run_nmap]
 ---
 apiVersion: api.kagent.dev/v1alpha3
 kind: Agent
