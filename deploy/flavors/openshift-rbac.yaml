@@ -1,0 +1,58 @@
+# OpenShift ONLY: the default "restricted-v2" SCC forbids added capabilities, so scand (which
+# needs NET_RAW/NET_ADMIN for nmap SYN/UDP scans) must run under a ServiceAccount bound to an SCC
+# that allows them. graphd/fetchd/engine don't need extra privileges but run as root in their base
+# image, so they get an anyuid-style SCC to keep the image unchanged.
+#
+# scripts/30-deploy.sh applies this (and sets SERVICE_ACCOUNT=loopkit, SCAND_SERVICE_ACCOUNT=
+# loopkit-scand) only when FLAVOR=openshift. Requires the security.openshift.io API (OpenShift).
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: loopkit, namespace: kagent}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: loopkit-scand, namespace: kagent}
+---
+apiVersion: security.openshift.io/v1
+kind: SecurityContextConstraints
+metadata: {name: loopkit-anyuid}
+allowPrivilegedContainer: false
+allowPrivilegeEscalation: true
+allowHostNetwork: false
+allowHostPID: false
+allowHostIPC: false
+allowHostPorts: false
+allowHostDirVolumePlugin: false
+readOnlyRootFilesystem: false
+defaultAddCapabilities: []
+requiredDropCapabilities: [KILL, MKNOD]
+allowedCapabilities: []
+runAsUser: {type: RunAsAny}
+seLinuxContext: {type: MustRunAs}
+fsGroup: {type: RunAsAny}
+supplementalGroups: {type: RunAsAny}
+volumes: [configMap, downwardAPI, emptyDir, persistentVolumeClaim, projected, secret]
+users:
+  - system:serviceaccount:kagent:loopkit
+---
+apiVersion: security.openshift.io/v1
+kind: SecurityContextConstraints
+metadata: {name: loopkit-scand}
+allowPrivilegedContainer: false
+allowPrivilegeEscalation: true
+allowHostNetwork: false
+allowHostPID: false
+allowHostIPC: false
+allowHostPorts: false
+allowHostDirVolumePlugin: false
+readOnlyRootFilesystem: false
+defaultAddCapabilities: []
+requiredDropCapabilities: [KILL, MKNOD]
+allowedCapabilities: [NET_RAW, NET_ADMIN]   # nmap raw-socket scans
+runAsUser: {type: RunAsAny}
+seLinuxContext: {type: MustRunAs}
+fsGroup: {type: RunAsAny}
+supplementalGroups: {type: RunAsAny}
+volumes: [configMap, downwardAPI, emptyDir, persistentVolumeClaim, projected, secret]
+users:
+  - system:serviceaccount:kagent:loopkit-scand

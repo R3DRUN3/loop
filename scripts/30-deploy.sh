@@ -1,38 +1,80 @@
 #!/usr/bin/env bash
+# Deploy loopkit to any Kubernetes flavor. Usage: scripts/30-deploy.sh [FLAVOR]
+#   FLAVOR = k3d (default) | kind | minikube | cloud | openshift
+#
+# Local flavors (k3d/kind/minikube) build the images and load them into the cluster's nodes.
+# cloud/openshift push to $IMAGE_REGISTRY instead (set it in .env). OpenShift also installs the
+# SCCs scand needs. Prereq for every flavor: a cluster that already has kagent installed with the
+# foundry-deepseek ModelConfig (scripts 00/10 are k3d-local bootstrap; 20-model.sh applies the model).
 set -euo pipefail; cd "$(dirname "$0")/.."; set -a; . ./.env; set +a
 
-docker build -t loopkit:dev .
-k3d image import loopkit:dev -c "$CLUSTER"
+FLAVOR="${1:-${FLAVOR:-k3d}}"
+TAG="${IMAGE_TAG:-dev}"
+export IMAGE_PULL_POLICY="${IMAGE_PULL_POLICY:-IfNotPresent}"
+export SERVICE_ACCOUNT="${SERVICE_ACCOUNT:-default}"
+export SCAND_SERVICE_ACCOUNT="${SCAND_SERVICE_ACCOUNT:-$SERVICE_ACCOUNT}"
 
-# scand carries the nmap binary (separate image so graphd/engine stay lean)
-docker build -t scand:dev -f deploy/scand.Dockerfile .
-k3d image import scand:dev -c "$CLUSTER"
+build_images() {
+  docker build -t "$1" .
+  docker build -t "$2" -f deploy/scand.Dockerfile .
+}
 
-kubectl apply -f deploy/20-graphd.yaml -f deploy/25-fetchd.yaml -f deploy/26-scand.yaml
+echo "== flavor: $FLAVOR =="
+case "$FLAVOR" in
+  k3d|kind|minikube)
+    export LOOPKIT_IMAGE="loopkit:$TAG" SCAND_IMAGE="scand:$TAG"
+    build_images "$LOOPKIT_IMAGE" "$SCAND_IMAGE"
+    case "$FLAVOR" in
+      k3d)      k3d image import "$LOOPKIT_IMAGE" "$SCAND_IMAGE" -c "${CLUSTER:-loopkit}" ;;
+      kind)     kind load docker-image "$LOOPKIT_IMAGE" "$SCAND_IMAGE" --name "${CLUSTER:-kind}" ;;
+      minikube) minikube image load "$LOOPKIT_IMAGE"; minikube image load "$SCAND_IMAGE" ;;
+    esac
+    ;;
+  cloud|openshift)
+    : "${IMAGE_REGISTRY:?set IMAGE_REGISTRY in .env for $FLAVOR (e.g. ghcr.io/you, <acct>.dkr.ecr.<region>.amazonaws.com)}"
+    export LOOPKIT_IMAGE="$IMAGE_REGISTRY/loopkit:$TAG" SCAND_IMAGE="$IMAGE_REGISTRY/scand:$TAG"
+    build_images "$LOOPKIT_IMAGE" "$SCAND_IMAGE"
+    docker push "$LOOPKIT_IMAGE"; docker push "$SCAND_IMAGE"
+    if [ "$FLAVOR" = openshift ]; then
+      export SERVICE_ACCOUNT=loopkit SCAND_SERVICE_ACCOUNT=loopkit-scand
+      kubectl apply -f deploy/flavors/openshift-rbac.yaml
+    fi
+    ;;
+  *) echo "unknown FLAVOR: $FLAVOR" >&2; exit 2 ;;
+esac
+echo "images: $LOOPKIT_IMAGE | $SCAND_IMAGE  (pull=$IMAGE_PULL_POLICY, sa=$SERVICE_ACCOUNT/$SCAND_SERVICE_ACCOUNT)"
+
+# Parameterized manifests (image / pull policy / service account) -> envsubst -> apply.
+for f in 20-graphd 25-fetchd 26-scand 40-engine; do
+  envsubst '${LOOPKIT_IMAGE} ${SCAND_IMAGE} ${IMAGE_PULL_POLICY} ${SERVICE_ACCOUNT} ${SCAND_SERVICE_ACCOUNT}' \
+    < "deploy/$f.yaml" | kubectl apply -f -
+done
 kubectl -n kagent rollout status deploy/graphd --timeout=120s
 kubectl -n kagent rollout status deploy/fetchd --timeout=120s
-kubectl -n kagent rollout status deploy/scand --timeout=120s
+kubectl -n kagent rollout status deploy/scand  --timeout=120s
 
-# Worker-only egress (DNS + HTTP/HTTPS), generated from $EGRESS_ORIGINS. Substrate egress is
-# deny-by-default: with no origins, no policy is created and the worker has no outbound DNS.
-# Origins are scheme://host[:port]; a wildcard may replace one leftmost DNS label.
+# Worker-only egress (DNS + HTTP/HTTPS), generated from $EGRESS_ORIGINS (deny-by-default: empty = none).
 if [ -n "${EGRESS_ORIGINS:-}" ]; then
   {
-    echo "apiVersion: api.kagent.dev/v1alpha3"
-    echo "kind: EgressPolicy"
-    echo "metadata: {name: loop-egress, namespace: kagent}"
-    echo "spec:"
-    echo "  destinations:"
-    set -f                                    # keep wildcard origins (https://*.host) literal
-    for o in $EGRESS_ORIGINS; do echo "    - origin: $o"; done
-    set +f
+    echo "apiVersion: api.kagent.dev/v1alpha3"; echo "kind: EgressPolicy"
+    echo "metadata: {name: loop-egress, namespace: kagent}"; echo "spec:"; echo "  destinations:"
+    set -f; for o in $EGRESS_ORIGINS; do echo "    - origin: $o"; done; set +f
   } | kubectl apply -f -
 else
-  echo "WARNING: EGRESS_ORIGINS is empty; worker will have no DNS/egress." >&2
+  echo "WARNING: EGRESS_ORIGINS is empty; worker's own shell has no DNS/egress." >&2
   kubectl -n kagent delete egresspolicy loop-egress --ignore-not-found
 fi
 
 kubectl apply -f deploy/30-agents.yaml -f deploy/50-demo-target.yaml
-kubectl apply -f deploy/40-engine.yaml
-kubectl -n kagent rollout status deploy/loop-engine --timeout=120s
+
+# k3d-on-Tailscale only: fetchd/scand can't use the CoreDNS ClusterIP over UDP; use public resolvers.
+if [ "$FLAVOR" = k3d ]; then
+  for d in fetchd scand; do
+    kubectl -n kagent patch deploy "$d" --type merge --patch-file deploy/flavors/k3d-dns-patch.yaml
+  done
+  kubectl -n kagent rollout status deploy/fetchd --timeout=120s
+  kubectl -n kagent rollout status deploy/scand  --timeout=120s
+fi
+
 kubectl -n kagent get agents,agenttemplates,egresspolicies
+echo "deployed to $FLAVOR."

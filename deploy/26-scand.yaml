@@ -11,14 +11,13 @@ spec:
   template:
     metadata: {labels: {app: scand}}
     spec:
-      # Resolve external scan targets by name (cluster DNS ClusterIP is unreachable over UDP here).
-      dnsPolicy: None
-      dnsConfig:
-        nameservers: ["1.1.1.1", "1.0.0.1"]
+      # Normal cluster DNS. (k3d-on-Tailscale patch applied by scripts/30-deploy.sh for FLAVOR=k3d.)
+      # On OpenShift, SERVICE_ACCOUNT is bound to an SCC that permits NET_RAW/NET_ADMIN.
+      serviceAccountName: ${SCAND_SERVICE_ACCOUNT}
       containers:
         - name: scand
-          image: scand:dev
-          imagePullPolicy: IfNotPresent
+          image: ${SCAND_IMAGE}
+          imagePullPolicy: ${IMAGE_PULL_POLICY}
           command: ["python", "-m", "loopkit.scand"]
           env:
             - {name: PORT, value: "8080"}

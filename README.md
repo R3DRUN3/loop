@@ -1,4 +1,4 @@
-# loopkit: an ARTEX-style loop for any AI automation, on kagent 1.0 + k3d
+# loopkit: an ARTEX-style loop for any AI automation, on kagent 1.0 (any Kubernetes)
 
 ## Mapping ARTEX to Kubernetes
 
@@ -13,21 +13,95 @@
 | Untrusted-output boundary | prompts + least-privilege tool split (planner cannot touch the world) |
 | Sandboxed workers | kagent 1.0 Agent Substrate (gVisor Actors) + EgressPolicy |
 
-## Run the offline test (no cluster, no LLM)
+## Local development & testing (k3d, from scratch)
 
+**Prerequisites:** `docker`, `k3d`, `kubectl`, the `kagent` CLI, and `envsubst` (gettext) on your
+PATH. Then configure secrets:
+
+    cp .env.example .env               # fill FOUNDRY_* and leave FLAVOR=k3d
+    export FOUNDRY_API_KEY=...         # in your shell only — never commit it or paste it anywhere
+
+**Bring up a clean cluster and deploy (safe to re-run; step 00 deletes and recreates):**
+
+    scripts/00-cluster.sh              # delete+recreate k3d on k3s >= 1.37 (local only)
+    scripts/10-kagent.sh               # install kagent + Agent Substrate (slow: image pulls)
+    scripts/20-model.sh                # ModelConfig + API-key Secret  (needs $FOUNDRY_API_KEY)
+    scripts/30-deploy.sh               # build images, load into k3d, deploy loopkit (= 30-deploy.sh k3d)
+
+`00` and `10` are k3d-local bootstrap; `20`/`30` are the same on every flavor (see next section).
+A full rebuild from zero is just those four in order. Verified end-to-end from scratch: the four
+scripts bring up a clean cluster with both agents reaching `Ready` and the loop producing findings,
+with no manual steps.
+
+> **Why `00-cluster.sh` mounts tmpfs at `/var/lib/ate`.** The Agent Substrate composes each actor's
+> rootfs there, which requires `mknod` (overlay *whiteout* device nodes). k3d node roots are overlayfs
+> and overlay refuses `mknod`, so without this the golden actor build fails
+> (`mknodat: operation not permitted`) and agents are stuck `Ready=False` / `GoldenActorCrashed`.
+> `00-cluster.sh` backs `/var/lib/ate` with tmpfs (size `ATE_TMPFS_SIZE`, default 6g) on every node so
+> the substrate can build actors. Any other local flavor on overlay-backed nodes (kind/minikube) needs
+> the same non-overlay backing for `/var/lib/ate`.
+
+**Test it:**
+
+    # 1. offline unit/contract test — no cluster, no LLM:
     python3 -m venv .venv && . .venv/bin/activate && pip install -r app/requirements.txt pyyaml
-    python tests/e2e.py        # must print ALL PASS
+    python tests/e2e.py                # must print ALL PASS
 
-## Deploy
+    # 2. smoke-test the out-of-sandbox tool pods (no LLM):
+    kubectl -n kagent exec deploy/scand -- nmap --version      # nmap present
+    kubectl -n kagent port-forward svc/fetchd 18090:8080 &     # then in another shell:
+    curl -s localhost:18090/mcp -H 'Content-Type: application/json' \
+      -H 'Accept: application/json, text/event-stream' \
+      -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"fetch_url","arguments":{"url":"https://example.com"}}}'
 
-    cp .env.example .env       # fill FOUNDRY_* ; export FOUNDRY_API_KEY in your shell
-    scripts/00-cluster.sh      # k3d on k3s >= 1.37 (REQUIRED, see below)
-    scripts/10-kagent.sh
-    scripts/20-model.sh
-    scripts/30-deploy.sh
+    # 3. full end-to-end through the loop (needs the model, i.e. step 20 done):
     scripts/run-task.sh "Find reliability and hygiene problems in namespace loopkit-demo"
 
-Expected on the demo target: `web` missing limits/probes, `crasher` crash-looping (db.internal:5432), `api` clean.
+Expected on the demo target: `web` missing limits/probes, `crasher` crash-looping (db.internal:5432),
+`api` clean.
+
+**Iterating on code** (after editing `app/loopkit/*`): re-run `scripts/30-deploy.sh` — it rebuilds the
+images, reloads them into k3d, and re-applies. kagent re-snapshots changed workloads automatically.
+
+**Check health before blaming loopkit:** `kubectl -n kagent get agents` (should be `True`). If agents
+stay not-ready, it's usually the Agent Substrate (see caveats), not loopkit's pods.
+
+## Deploy on any Kubernetes flavor
+
+Only **`scripts/00-cluster.sh` is k3d-specific** (local bootstrap). Everything loopkit ships is
+flavor-neutral; `scripts/30-deploy.sh FLAVOR` adapts image delivery and per-flavor patches:
+
+| FLAVOR | image delivery | notes |
+|---|---|---|
+| `k3d` (default) | `k3d image import` | + public-DNS patch for fetchd/scand (k3d-on-Tailscale CoreDNS quirk) |
+| `kind` | `kind load docker-image` | normal cluster DNS |
+| `minikube` | `minikube image load` | normal cluster DNS |
+| `cloud` | `docker push $IMAGE_REGISTRY` | EKS / AKS / GKE / upstream; set `IMAGE_REGISTRY` in `.env` |
+| `openshift` | `docker push $IMAGE_REGISTRY` | also installs SCCs so `scand` may use `NET_RAW`/`NET_ADMIN` |
+
+On a cluster that is **not** local k3d, skip `00-cluster.sh`; bring your own cluster (k8s >= 1.37),
+then:
+
+    # install kagent on your cluster, then:
+    IMAGE_REGISTRY=ghcr.io/you scripts/20-model.sh      # if not already applied
+    IMAGE_REGISTRY=ghcr.io/you scripts/30-deploy.sh cloud        # or: openshift / kind / minikube
+
+What the script parameterizes (via `envsubst`): the loopkit image (`$LOOPKIT_IMAGE`), the scand
+image (`$SCAND_IMAGE`), `imagePullPolicy`, and `serviceAccountName`. The DNS patch
+(`deploy/flavors/k3d-dns-patch.yaml`) and OpenShift RBAC (`deploy/flavors/openshift-rbac.yaml`)
+are applied only for their flavor.
+
+### Portability caveats (honest)
+
+- **The Agent Substrate (gVisor) is kagent's layer, not loopkit's.** loopkit's own workloads
+  (graphd, fetchd, scand, engine, agents) are portable, but whether kagent's gVisor actors come up
+  depends on the node: nested-gVisor on kind/minikube/k3d is not guaranteed, and managed nodes
+  (EKS/AKS/GKE) / OpenShift may need node-level settings. If agents stay `Pending`, that's the
+  substrate, not loopkit. Confirm kagent is healthy (`kubectl -n kagent get agents`) before deploying.
+- **No default StorageClass?** graphd's PVC needs one (most flavors have it; bare upstream may not).
+- **OpenShift:** the SCCs cover loopkit's pods; the substrate components may need their own SCC grants.
+- **Restricted-egress clusters:** fetchd/scand reach the internet via normal pod egress — if your
+  cluster blocks pod egress or DNS, grant them what they need (they're the only web-facing pods).
 
 ## Reuse for another domain
 
@@ -69,14 +143,20 @@ Notes:
 
 1. **kagent 1.0 needs Kubernetes >= 1.37.** Your k3s v1.35.5 is too old; `00-cluster.sh` recreates the cluster. The default
    `K3S_IMAGE` tag is my best reading of search results: verify it exists on Docker Hub, adjust if not.
-2. **Not verified by me:** that Agent Substrate's gVisor workers run inside k3d nodes (nested containers). If agents stay
-   Pending, that is the first suspect; a real VM-based cluster is the fallback.
-3. **Not verified:** tool calling on your exact Foundry DeepSeek deployment, and exact kagent 1.0 CRD field names against
-   your installed CRDs. Run `kubectl explain agenttemplate.spec` and `kubectl apply --dry-run=server -f deploy/` first.
+2. **Agent Substrate gVisor actors in k3d: verified working** on k3s v1.37.3 + kagent 1.0.1 — but only
+   once `/var/lib/ate` is backed by a non-overlay fs (see the tmpfs note in "Local development"). On
+   overlay-backed nodes the golden actor build fails with `mknodat: operation not permitted`.
+   `00-cluster.sh` handles this for k3d; replicate it for other local/nested clusters.
+3. **Verified:** tool calling on the Foundry DeepSeek deployment end-to-end — a full `run-task.sh` loop
+   against `loopkit-demo` had the planner dispatch intents and workers return findings with verbatim
+   evidence (crasher CrashLoopBackOff root-caused, missing probes/resources, etc.). Still worth running
+   `kubectl explain agenttemplate.spec` / `kubectl apply --dry-run=server -f deploy/` against your own CRDs.
 4. kagent's default A2A auth is `insecure`: keep port 8083 cluster-internal.
 5. graphd is a single replica on SQLite. Swap `store.py` for Postgres to scale.
 6. What was actually tested: `tests/e2e.py` (graphd + a fake A2A controller + the real engine: happy path, stall, budget,
-   forged lease, duplicate intents, evidence requirement). Nothing was run against a real cluster, kagent or Foundry.
+   forged lease, duplicate intents, evidence requirement) — AND a full from-scratch scripted deploy on a live
+   k3s v1.37.3 + kagent 1.0.1 cluster, with both agents reaching `Ready` and a real `run-task.sh` loop against
+   `loopkit-demo` producing evidence-backed findings via the Foundry DeepSeek model.
 7. **Worker web access, on a live k3s v1.37 + kagent 1.0.1 cluster:** `fetchd` deploys, the worker's
    `RemoteMCPServer` discovers its tools, and `fetch_url` returns HTTP 200 for both `example.com` and a
    CNAME host (`juice-shop.herokuapp.com`) that the per-origin `EgressPolicy` could never reach. The

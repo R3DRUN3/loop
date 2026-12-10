@@ -7,10 +7,11 @@ spec:
   template:
     metadata: {labels: {app: loop-engine}}
     spec:
+      serviceAccountName: ${SERVICE_ACCOUNT}
       containers:
         - name: engine
-          image: loopkit:dev
-          imagePullPolicy: IfNotPresent
+          image: ${LOOPKIT_IMAGE}
+          imagePullPolicy: ${IMAGE_PULL_POLICY}
           command: ["python", "-m", "loopkit.engine"]
           env:
             - {name: GRAPHD_URL, value: "http://graphd.kagent.svc.cluster.local:8080"}

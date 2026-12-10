@@ -11,16 +11,13 @@ spec:
   template:
     metadata: {labels: {app: fetchd}}
     spec:
-      # fetchd resolves only EXTERNAL names, and this k3d/Tailscale cluster can't reach the
-      # CoreDNS ClusterIP over UDP/53. Public resolvers are directly reachable, so bypass
-      # cluster DNS here. (fetchd never needs *.svc.cluster.local names.)
-      dnsPolicy: None
-      dnsConfig:
-        nameservers: ["1.1.1.1", "1.0.0.1"]
+      # Uses normal cluster DNS. (Local k3d-on-Tailscale can't reach the CoreDNS ClusterIP over
+      # UDP/53; scripts/30-deploy.sh patches in public resolvers for FLAVOR=k3d only.)
+      serviceAccountName: ${SERVICE_ACCOUNT}
       containers:
         - name: fetchd
-          image: loopkit:dev
-          imagePullPolicy: IfNotPresent
+          image: ${LOOPKIT_IMAGE}
+          imagePullPolicy: ${IMAGE_PULL_POLICY}
           command: ["python", "-m", "loopkit.fetchd"]
           env:
             - {name: PORT, value: "8080"}

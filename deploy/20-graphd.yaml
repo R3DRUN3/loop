@@ -15,10 +15,11 @@ spec:
   template:
     metadata: {labels: {app: graphd}}
     spec:
+      serviceAccountName: ${SERVICE_ACCOUNT}
       containers:
         - name: graphd
-          image: loopkit:dev
-          imagePullPolicy: IfNotPresent
+          image: ${LOOPKIT_IMAGE}
+          imagePullPolicy: ${IMAGE_PULL_POLICY}
           command: ["python", "-m", "loopkit.graphd"]
           env:
             - {name: DB_PATH, value: /data/graph.db}
