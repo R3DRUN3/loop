@@ -11,17 +11,27 @@ tool names at bind time, so run tests/e2e.py (or scripts/check-tools.sh) after a
 from __future__ import annotations
 
 import functools
+import hmac
+import logging
 import os
 
 import uvicorn
 from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.requests import Request
 from starlette.responses import JSONResponse, PlainTextResponse
 
 from .store import Store
 
-STORE = Store(os.environ.get("DB_PATH", ":memory:"))
+STORE = Store(os.environ.get("DB_PATH", ":memory:"),
+              evidence_mode=os.environ.get("EVIDENCE_MODE", "flag"),
+              lease_ttl_s=float(os.environ.get("LEASE_TTL_S", "480")))
+# Shared secret for the tool-server API (/api/leases/*). Agents never get it, so a worker cannot
+# forge "tool output" to ground fabricated evidence. Empty = open (local dev only).
+TOOL_TOKEN = os.environ.get("TOOL_TOKEN", "")
+if not TOOL_TOKEN:
+    logging.getLogger("graphd").warning("TOOL_TOKEN unset: /api/leases/* is unauthenticated (dev only)")
 
 mcp = MCPServer(
     "graphd",
@@ -29,8 +39,21 @@ mcp = MCPServer(
 )
 
 
+def tool(fn):
+    """Register an MCP tool whose anticipated errors (bad lease, missing evidence, unknown id...)
+    reach the agent verbatim. The SDK hides the text of any other exception type, so without this
+    the agent would only see 'Error executing tool X' and could not fix its call."""
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        try:
+            return fn(*args, **kwargs)
+        except (ValueError, PermissionError, KeyError) as e:
+            raise ToolError(str(e)) from e
+    return mcp.tool()(wrapper)
+
+
 # ============================================================== PLANNER TOOLS
-@mcp.tool()
+@tool
 def graph_overview(task_id: str) -> dict:
     """Read the whole situation: goal, status, todolist, intents (newest first), recent facts,
     findings and the coverage ledger (which in-scope assets are tested / untested).
@@ -38,13 +61,13 @@ def graph_overview(task_id: str) -> dict:
     return STORE.overview(task_id)
 
 
-@mcp.tool()
+@tool
 def list_intents(task_id: str, status: str = "") -> list[dict]:
     """List intents, optionally filtered by status (pending|running|done|failed)."""
     return STORE.list_intents(task_id, status)
 
 
-@mcp.tool()
+@tool
 def add_intent(task_id: str, title: str, instructions: str,
                asset_keys: list[str] | None = None, based_on_facts: list[str] | None = None) -> dict:
     """Dispatch ONE new unit of work for a worker. `title` must be short and unique;
@@ -54,20 +77,20 @@ def add_intent(task_id: str, title: str, instructions: str,
     return STORE.add_intent(task_id, title, instructions, asset_keys, based_on_facts)
 
 
-@mcp.tool()
+@tool
 def set_todolist(task_id: str, text: str) -> dict:
     """Overwrite your multi-step plan (kept across wake-ups). Use it for ordered chains where
     step N+1 needs facts from step N."""
     return STORE.set_todolist(task_id, text)
 
 
-@mcp.tool()
+@tool
 def search_graph(task_id: str, query: str) -> list[dict]:
     """Substring search over facts, findings and intents of this task."""
     return STORE.search(task_id, query)
 
 
-@mcp.tool()
+@tool
 def judge_goal(task_id: str, verdict: str, summary: str) -> dict:
     """Close or continue the goal. verdict: 'proven' (goal met, closes the task),
     'continue' (more work is queued), 'exhausted' (nothing left worth trying; only allowed
@@ -76,14 +99,14 @@ def judge_goal(task_id: str, verdict: str, summary: str) -> dict:
 
 
 # =============================================================== WORKER TOOLS
-@mcp.tool()
+@tool
 def get_intent(lease: str) -> dict:
     """Return your intent (title, instructions, target assets, facts already known about them).
     `lease` is the secret token from your task message."""
     return STORE.get_intent(lease)
 
 
-@mcp.tool()
+@tool
 def add_asset(lease: str, kind: str, key: str, parent: str = "") -> dict:
     """Report an entity you discovered. kind: short noun (pod, deployment, host, endpoint...).
     key: stable unique name. parent: optional 'kind:key' of the containing entity.
@@ -91,14 +114,14 @@ def add_asset(lease: str, kind: str, key: str, parent: str = "") -> dict:
     return STORE.add_asset(lease, kind, key, parent)
 
 
-@mcp.tool()
+@tool
 def add_fact(lease: str, text: str, asset_keys: list[str] | None = None) -> dict:
     """Record ONE atomic, verifiable observation (not an opinion). Anchor it to the assets it
     is about as 'kind:key'. Unknown assets are created."""
     return STORE.add_fact(lease, text, asset_keys)
 
 
-@mcp.tool()
+@tool
 def add_finding(lease: str, title: str, severity: str, description: str,
                 evidence: list[str], asset_keys: list[str] | None = None) -> dict:
     """Record an issue/result worth a human's attention. severity: info|low|medium|high|critical.
@@ -106,13 +129,13 @@ def add_finding(lease: str, title: str, severity: str, description: str,
     return STORE.add_finding(lease, title, severity, description, evidence, asset_keys)
 
 
-@mcp.tool()
+@tool
 def search_facts(lease: str, query: str) -> list[dict]:
     """Substring search over everything recorded so far in your task (facts, findings, intents)."""
     return STORE.search(STORE.task_of_lease(lease), query)
 
 
-@mcp.tool()
+@tool
 def complete_intent(lease: str, status: str, summary: str) -> dict:
     """Finish your intent exactly once. status: 'done' or 'failed'. summary: 1-3 sentences.
     After this call your lease is dead; stop working."""
@@ -138,8 +161,10 @@ def _guard(fn):
             return await fn(req)
         except KeyError as e:
             return _j({"error": str(e)}, 404)
-        except (ValueError, PermissionError) as e:
+        except ValueError as e:
             return _j({"error": str(e)}, 400)
+        except PermissionError as e:
+            return _j({"error": str(e)}, 403)
     return wrapper
 
 
@@ -154,7 +179,8 @@ async def tasks(req: Request):
         b = await _body(req)
         if not b.get("goal"):
             return _j({"error": "goal required"}, 400)
-        return _j(STORE.create_task(b["goal"], b.get("brief", ""), b.get("scope", "default"), b.get("seed_assets")))
+        return _j(STORE.create_task(b["goal"], b.get("brief", ""), b.get("scope", "default"),
+                                    b.get("seed_assets"), b.get("seed", True), b.get("seed_intent")))
     return _j(STORE.list_tasks(req.query_params.get("status")))
 
 
@@ -167,7 +193,8 @@ async def task_state(req: Request):
 @mcp.custom_route("/api/tasks/{tid}/claim", methods=["POST"])
 @_guard
 async def task_claim(req: Request):
-    return _j({"intent": STORE.claim_next(req.path_params["tid"])})
+    b = await _body(req)
+    return _j({"intent": STORE.claim_next(req.path_params["tid"], b.get("ttl_s"))})
 
 
 @mcp.custom_route("/api/tasks/{tid}/requeue", methods=["POST"])
@@ -211,6 +238,28 @@ async def intent(req: Request):
         return _j({"status": STORE.intent_status(iid)})
     b = await _body(req)
     return _j(STORE.finish_intent(iid, b.get("status", "failed"), b.get("summary", "")))
+
+
+# ------------------------------------------------- tool-server API (toolgate.py)
+def _tool_auth(req: Request) -> bool:
+    return not TOOL_TOKEN or hmac.compare_digest(req.headers.get("x-loop-tool-token", ""), TOOL_TOKEN)
+
+
+@mcp.custom_route("/api/leases/check", methods=["POST"])
+@_guard
+async def lease_check(req: Request):
+    if not _tool_auth(req):
+        return _j({"error": "bad tool token"}, 401)
+    return _j(STORE.check_lease(str((await _body(req)).get("lease", ""))))
+
+
+@mcp.custom_route("/api/leases/outputs", methods=["POST"])
+@_guard
+async def lease_output(req: Request):
+    if not _tool_auth(req):
+        return _j({"error": "bad tool token"}, 401)
+    b = await _body(req)
+    return _j(STORE.record_output(str(b.get("lease", "")), str(b.get("tool", "?")), b.get("result")))
 
 
 def build_app():

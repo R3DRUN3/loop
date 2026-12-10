@@ -7,7 +7,9 @@ what hasn't, and the known constraints — so nothing in the README over-promise
 
 - **Offline suite** — `tests/e2e.py` (graphd + a fake A2A controller + the real engine): happy path,
   stall → `stalled`, budget → `timeout`, forged-lease rejection, duplicate-intent dedup, and the
-  evidence requirement, plus the planner/worker tool-binding contract. Prints `ALL PASS`.
+  evidence requirement, plus the planner/worker tool-binding contract. Also: lease expiry and
+  reaping, tools refusing forged/completed leases, evidence grounded through a real `fetchd` in
+  `strict` mode (fabricated quotes rejected), and the tool-token check. Prints `ALL PASS`.
 - **From-scratch scripted deploy** — on a live **k3s v1.37.3 + kagent 1.0.1** cluster, `00`→`10`→`20`
   →`30` brings up a clean cluster with both agents reaching `Ready` and no manual steps (with the
   `/var/lib/ate` tmpfs fix in `00-cluster.sh`).
@@ -33,6 +35,17 @@ what hasn't, and the known constraints — so nothing in the README over-promise
   but aren't exercised here.
 
 ## Known constraints
+
+- **Auto-seeded recon + planner retries** (so a run no longer dies producing nothing) are tested
+  offline (`seed`, `LATE_DISPATCH` recovery) and on the live cluster, but their quality depends on
+  the planner model dispatching distinct, non-overlapping follow-ups.
+- **Lease-gated tools and evidence grounding are tested offline only.** They haven't been run on the
+  live cluster yet. Watch whether the model passes `lease` to every tool and quotes verbatim
+  enough for `strict` mode.
+- **Kubernetes-tool evidence is never grounded.** `kagent-tool-server` isn't lease-gated, so its
+  output isn't recorded; such findings are labelled `ungrounded` (`flag` mode) or rejected (`strict`).
+- **Overrunning actors aren't cancelled remotely.** After the lease dies they can't write or use
+  tools, but their A2A turn runs until kagent ends it.
 
 - **Kubernetes >= 1.37** required (kagent 1.0: `PodCertificateRequest` / `ClusterTrustBundle` GA).
 - **Substrate needs a non-overlay `/var/lib/ate`** on nested/local nodes (k3d/kind/minikube-docker),

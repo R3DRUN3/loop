@@ -29,6 +29,11 @@ boundary. Sandbox intact, arbitrary reach, no egress juggling.
 
 Prefer these tools over the worker's own shell for anything on the network.
 
+Every tool on these servers takes the worker's **`lease`** as its first argument
+(`app/loopkit/toolgate.py`). The server checks the lease with graphd before running, so dead or
+forged leases get nothing, then records the output under it, which is what finding evidence is
+grounded against. See [security.md](security.md#evidence-required-findings).
+
 ## fetchd — reach any web host
 
 `app/loopkit/fetchd.py`, `deploy/25-fetchd.yaml`. Tools:
@@ -94,8 +99,9 @@ pattern above is.
 
 ## Adding your own tool server
 
-Copy `fetchd` as a template: a small MCP server (`app/loopkit/<name>.py`), a manifest with a
-Deployment + Service + `RemoteMCPServer`, then add the server + its tool names to the worker in
+Copy `fetchd` as a template: a small MCP server (`app/loopkit/<name>.py`) whose tools take
+`lease: str` first and are wrapped with `@leased` (from `toolgate`), a manifest with a
+Deployment + Service + `RemoteMCPServer` and the `GRAPHD_URL`/`TOOL_TOKEN` env, then add the server + its tool names to the worker in
 `deploy/30-agents.yaml` and wire the build into `scripts/30-deploy.sh`. See
 [extending.md](extending.md).
 

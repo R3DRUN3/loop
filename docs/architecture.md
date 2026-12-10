@@ -28,14 +28,19 @@ graphd keeps three linked structures plus bookkeeping, all in SQLite (`app/loopk
 - **Exploration graph** — `nodes` of four `type`s:
   - `goal` — the task's objective.
   - `intent` — a unit of work the planner dispatched (states: `pending → running → done/failed`).
+    Every task starts with one **seeded recon intent** (`seed=true`, the default on `POST /api/tasks`)
+    so a worker begins at once and the planner plans against a real inventory, not an empty graph.
   - `fact` — an atomic observation a worker recorded.
-  - `finding` — a real issue, which **must** carry verbatim evidence.
+  - `finding` — a real issue, which **must** carry verbatim evidence. Each quote is checked against
+    recorded tool output (`grounded | partial | ungrounded`; see [security.md](security.md)).
 - **Edges & anchors** — relationships (e.g. intent *spawns* facts, a finding *proves* something) and
   which assets an intent targeted / a fact observed. The asset↔exploration join produces the
   **coverage ledger**: which in-scope assets have been tested vs. not.
 - **`usage`** — per-role token accounting for the budget.
+- **`tool_outputs`** — every fetchd/scand/reconsd result, recorded under the worker's lease, that
+  finding evidence is grounded against.
 
-Backing tables: `tasks`, `assets`, `task_assets`, `nodes`, `edges`, `anchors`, `usage`.
+Backing tables: `tasks`, `assets`, `task_assets`, `nodes`, `edges`, `anchors`, `usage`, `tool_outputs`.
 
 ## Interfaces
 
@@ -49,7 +54,11 @@ Backing tables: `tasks`, `assets`, `task_assets`, `nodes`, `edges`, `anchors`, `
 
 **Engine REST API** (served by graphd): `POST /api/tasks`, `GET …/state`, `POST …/claim`,
 `POST …/requeue`, `POST …/usage`, `POST …/status`, `GET …/report`, `GET …/graph`,
-`GET|POST /api/intents/{iid}`.
+`GET|POST /api/intents/{iid}`. `claim` accepts `{"ttl_s": …}` for the lease lifetime.
+
+**Tool-server API** (served by graphd, requires header `X-Loop-Tool-Token`): `POST /api/leases/check`
+(is this lease live?) and `POST /api/leases/outputs` (record a tool result). Used by
+`app/loopkit/toolgate.py`; agents have neither the token nor these routes.
 
 ## Control flow
 
@@ -61,14 +70,16 @@ sequenceDiagram
     participant Wk as worker (sandbox)
     participant Tl as tool servers
 
-    Eng->>G: create task (goal, scope)
+    Eng->>G: create task (goal, scope) + seed one recon intent
     loop until done/exhausted/budget
         Eng->>Pl: wake (debounced on graph_version change)
         Pl->>G: graph_overview + add_intent(s) / judge_goal
         Eng->>G: claim_next (mint lease, intent → running)
         Eng->>Wk: run intent (lease)
         Wk->>G: get_intent(lease)
-        Wk->>Tl: fetch / scan / recon (MCP)
+        Wk->>Tl: fetch / scan / recon (MCP, with lease)
+        Tl->>G: check lease (live?)
+        Tl->>G: record output under lease
         Tl-->>Wk: output as DATA
         Wk->>G: add_asset / add_fact / add_finding (evidence)
         Wk->>G: complete_intent(lease)
@@ -82,11 +93,12 @@ Three invariants are enforced in graphd, not in prompts:
 
 1. **Leases.** A worker can write only while its intent is `running`; the lease is minted at
    `claim_next` in a single transaction, so no two parallel workers win the same intent. A forged or
-   expired lease is rejected.
+   expired lease (past `lease_expires`) is rejected, by graphd and by every tool server.
 2. **`graph_version` discipline.** Only worker/engine writes bump `graph_version`; planner writes
    don't — this is what the engine debounces on, and why the planner can't wake itself in a loop.
 3. **Dedup + evidence.** Duplicate intents (normalized title) are rejected; `add_finding` refuses a
-   finding with no verbatim evidence.
+   finding with no verbatim evidence and checks each quote against recorded tool output
+   (`EVIDENCE_MODE=strict` rejects ungrounded quotes).
 
 ## Engine configuration (env on `loop-engine`)
 
@@ -95,11 +107,16 @@ Three invariants are enforced in graphd, not in prompts:
 | `WORKERS` | `2` (manifest sets `4`) | Max intents run in parallel. |
 | `DEBOUNCE_S` | `3` | Quiet period before waking the planner after a graph change. |
 | `POLL_S` | `2` | Engine poll interval. |
-| `INTENT_TIMEOUT_S` | `420` | Per-intent worker timeout. |
+| `INTENT_TIMEOUT_S` | `420` | Per-intent worker timeout. Leases are claimed with a TTL of this + 30 s. |
 | `PLANNER_TIMEOUT_S` | `300` | Planner call timeout. |
+| `PLANNER_RETRIES` | `2` | Empty planner turns (no work queued, no verdict) tolerated before wrap-up. |
 | `TASK_BUDGET_TOKENS` | `600000` | Total token budget per task. |
 | `RESERVE_TOKENS` | `40000` | Headroom to let the planner wrap up before the budget hits zero. |
 | `GRAPHD_URL`, `KAGENT_URL`, `KAGENT_NAMESPACE`, `PLANNER_AGENT`, `WORKER_AGENT` | cluster defaults | Wiring. |
+
+**graphd** env: `EVIDENCE_MODE` (`flag` or `strict`, default `flag`), `LEASE_TTL_S` (default lease
+lifetime when the claimer gives none, `480`), `TOOL_TOKEN` (tool-server API secret), `DB_PATH`.
+**Tool servers** env: `GRAPHD_URL` (optional; defaults to the injected `GRAPHD_SERVICE_HOST`, so no DNS needed), `TOOL_TOKEN`, `LEASE_GATE=0` to run standalone without graphd.
 
 ## ARTEX → Kubernetes mapping
 
@@ -109,8 +126,8 @@ Three invariants are enforced in graphd, not in prompts:
 | Planner agent | `AgentTemplate/loop-planner` (graph read + `add_intent`, `judge_goal`) |
 | Worker agent | `AgentTemplate/loop-worker` (graph write + domain tools) |
 | Event-driven engine, debounce, budgets, termination | `loop-engine` (A2A to kagent) |
-| Lease-guarded worker writes | graphd lease check: write only while intent is `running` |
-| Verified findings | `add_finding` rejects findings without verbatim evidence |
+| Lease-guarded worker writes | graphd lease check: write only while intent is `running` and unexpired |
+| Verified findings | `add_finding` requires evidence and grounds each quote in recorded tool output |
 | Untrusted-output boundary | least-privilege tool split; tool output is DATA, never instructions |
 | Sandboxed workers | kagent Agent Substrate (gVisor Actors) + EgressPolicy |
 

@@ -16,6 +16,13 @@ Design rules enforced in this file, not in prompts:
     writes (add_intent, set_todolist, judge_goal) never bump it, so the planner
     cannot wake itself in a loop.
   - Duplicate intents are rejected by the program (normalized title).
+  - Leases expire (`lease_expires`, set at claim time). An expired lease is rejected
+    and its intent is reaped to `failed` on the next claim, so a worker that outlives
+    its timeout can neither write here nor (via toolgate) keep running tools.
+  - Evidence grounding: tool servers record every output under the caller's lease
+    (`tool_outputs`). A finding's evidence quote is *grounded* only if it occurs
+    verbatim in a recorded output of the same task. EVIDENCE_MODE=strict rejects
+    ungrounded quotes; flag (default) accepts them but labels them.
 """
 from __future__ import annotations
 
@@ -43,7 +50,7 @@ CREATE TABLE IF NOT EXISTS task_assets(
 CREATE TABLE IF NOT EXISTS nodes(
   id TEXT PRIMARY KEY, task_id TEXT NOT NULL, type TEXT NOT NULL,   -- goal|intent|fact|finding
   title TEXT NOT NULL, body TEXT DEFAULT '{}', status TEXT DEFAULT '', lease TEXT,
-  severity TEXT DEFAULT '', created REAL, updated REAL);
+  severity TEXT DEFAULT '', created REAL, updated REAL, lease_expires REAL);
 CREATE INDEX IF NOT EXISTS nodes_task ON nodes(task_id, type, status);
 CREATE TABLE IF NOT EXISTS edges(
   src TEXT, dst TEXT, rel TEXT, PRIMARY KEY(src, dst, rel));      -- spawns|yields|proves|derived_from
@@ -51,10 +58,33 @@ CREATE TABLE IF NOT EXISTS anchors(
   node_id TEXT, asset_id TEXT, role TEXT, PRIMARY KEY(node_id, asset_id, role)); -- target|observed
 CREATE TABLE IF NOT EXISTS usage(
   id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT, role TEXT, tokens INTEGER, ts REAL);
+CREATE TABLE IF NOT EXISTS tool_outputs(                          -- whitespace-normalized haystacks
+  id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL, intent_id TEXT, tool TEXT,
+  text TEXT NOT NULL, created REAL);
+CREATE INDEX IF NOT EXISTS tool_outputs_task ON tool_outputs(task_id);
 """
 
 SEVERITIES = ("info", "low", "medium", "high", "critical")
 OPEN = ("pending", "running", "done")  # statuses that block a duplicate intent
+EVIDENCE_MODES = ("flag", "strict")
+# The one intent every task starts with (unless disabled): recon/inventory only, no exploitation,
+# so the first worker runs the enumeration chain ONCE and the planner then dispatches targeted
+# follow-ups off its facts. Domain-agnostic on purpose (works for k8s audits, web, repos, ...).
+SEED_INTENT_TITLE = "Survey the target and record an initial inventory"
+SEED_INTENT_INSTRUCTIONS = (
+    "This is the opening reconnaissance pass for the goal. Read the goal, identify the concrete "
+    "target(s) it names (host, URL, namespace, repo, ...), and use your read/enumeration tools to "
+    "discover what exists. Record every entity with add_asset and every concrete, verifiable "
+    "observation with add_fact (reachable endpoints, services, technologies, versions, config, "
+    "exposed surface). For a web target the chain is subfinder_enum -> httpx_probe -> katana_crawl; "
+    "for a cluster it is the read-only k8s tools. Do NOT run active exploitation or vulnerability "
+    "scans here (no nuclei, no intrusive nmap) and do NOT record findings: this pass only builds the "
+    "inventory the planner will dispatch targeted tests against. Stop once you have a first inventory "
+    "of assets and facts.")
+MIN_QUOTE_CHARS = 8          # shorter quotes prove nothing (e.g. "200", "open")
+OUTPUT_MAX_CHARS = 2_000_000  # per recorded tool output
+_ELLIPSIS = re.compile(r"\s*(?:\.\.\.|\u2026)\s*")
+_QUOTE_EDGES = "\"'`\u201c\u201d\u2018\u2019 "
 
 
 def _now() -> float:
@@ -69,6 +99,45 @@ def _norm(s: str) -> str:
     return re.sub(r"\s+", " ", s.strip().lower())
 
 
+def _ws(s: str) -> str:
+    """Whitespace-insensitive but otherwise verbatim (case and punctuation are kept)."""
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def _haystack(result: Any) -> str:
+    """Searchable text of a tool result: every string/scalar leaf, plus the JSON form so a quote
+    copied from the serialized result (e.g. '"status": 200') also matches."""
+    leaves: list[str] = []
+
+    def walk(x):
+        if isinstance(x, str):
+            leaves.append(x)
+        elif isinstance(x, dict):
+            for v in x.values():
+                walk(v)
+        elif isinstance(x, (list, tuple)):
+            for v in x:
+                walk(v)
+        elif x is not None:
+            leaves.append(str(x))
+    walk(result)
+    if isinstance(result, (dict, list)):
+        leaves.append(json.dumps(result, ensure_ascii=False))
+    return _ws("\n".join(leaves))[:OUTPUT_MAX_CHARS]
+
+
+def _fragments(quote: str) -> list[str]:
+    """A quote may elide text with '...'; each remaining fragment must occur verbatim."""
+    q = _ws(quote).lstrip(">").strip(_QUOTE_EDGES)
+    return [f.strip(_QUOTE_EDGES) for f in _ELLIPSIS.split(q) if f.strip(_QUOTE_EDGES)]
+
+
+def _grounding(flags: list[bool]) -> str:
+    if not flags:
+        return "unchecked"
+    return "grounded" if all(flags) else "ungrounded" if not any(flags) else "partial"
+
+
 def _split_key(ref: str) -> tuple[str, str]:
     """'pod:demo/web-1' -> ('pod', 'demo/web-1'). No prefix -> kind 'thing'."""
     ref = ref.strip()
@@ -79,13 +148,19 @@ def _split_key(ref: str) -> tuple[str, str]:
 
 
 class Store:
-    def __init__(self, path: str = ":memory:"):
+    def __init__(self, path: str = ":memory:", evidence_mode: str = "flag", lease_ttl_s: float = 480):
+        if evidence_mode not in EVIDENCE_MODES:
+            raise ValueError(f"evidence_mode must be one of {EVIDENCE_MODES}")
+        self.evidence_mode, self.lease_ttl_s = evidence_mode, float(lease_ttl_s)
         self.db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
         self.db.row_factory = sqlite3.Row
         self.lock = threading.RLock()
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA busy_timeout=5000")
         self.db.executescript(SCHEMA)
+        # forward-migrate databases created before lease expiry existed
+        if "lease_expires" not in {r["name"] for r in self.db.execute("PRAGMA table_info(nodes)")}:
+            self.db.execute("ALTER TABLE nodes ADD COLUMN lease_expires REAL")
 
     @contextmanager
     def tx(self):
@@ -100,7 +175,12 @@ class Store:
 
     # ------------------------------------------------------------------ tasks
     def create_task(self, goal: str, brief: str = "", scope: str = "default",
-                    seed_assets: list[str] | None = None) -> dict:
+                    seed_assets: list[str] | None = None, seed: bool = True,
+                    seed_intent: dict | None = None) -> dict:
+        """Create a task. Unless `seed` is false, one survey intent is queued immediately so a worker
+        starts at once and the planner gets a real inventory to plan from, instead of being asked to
+        dispatch work against an empty graph on its very first wake (which it often fluffs). Pass a
+        custom `seed_intent` ({title, instructions, asset_keys}) to override the default survey."""
         tid = _id("task")
         with self.tx() as db:
             db.execute("INSERT INTO tasks(id,goal,brief,scope,created,updated) VALUES(?,?,?,?,?,?)",
@@ -111,6 +191,11 @@ class Store:
                 kind, key = _split_key(ref)
                 aid = self._upsert_asset(db, scope, kind, key)
                 db.execute("INSERT OR IGNORE INTO task_assets VALUES(?,?)", (tid, aid))
+        if seed:
+            si = seed_intent or {}
+            self.add_intent(tid, si.get("title") or SEED_INTENT_TITLE,
+                            si.get("instructions") or SEED_INTENT_INSTRUCTIONS,
+                            si.get("asset_keys") or (seed_assets or None))
         return {"task_id": tid}
 
     def _task(self, tid: str) -> sqlite3.Row:
@@ -255,18 +340,37 @@ class Store:
         return {"task_status": status}
 
     # --------------------------------------------------- engine-side lifecycle
-    def claim_next(self, tid: str) -> dict | None:
+    def _reap_expired(self, db, tid: str) -> int:
+        """Running intents whose lease ran out -> failed (the worker is gone or overran)."""
+        rows = db.execute("SELECT id, body FROM nodes WHERE task_id=? AND type='intent' AND status='running' "
+                          "AND lease_expires IS NOT NULL AND lease_expires<=?", (tid, _now())).fetchall()
+        for r in rows:
+            body = json.loads(r["body"])
+            body["summary"] = "lease expired before the worker called complete_intent"
+            db.execute("UPDATE nodes SET status='failed', lease=NULL, lease_expires=NULL, body=?, updated=? "
+                       "WHERE id=?", (json.dumps(body), _now(), r["id"]))
+        if rows:
+            self._bump(db, tid)
+        return len(rows)
+
+    def claim_next(self, tid: str, ttl_s: float | None = None) -> dict | None:
+        ttl = float(ttl_s) if ttl_s else self.lease_ttl_s
+        if ttl <= 0:
+            raise ValueError("ttl_s must be > 0")
         with self.tx() as db:
             t = self._task(tid)
+            self._reap_expired(db, tid)
             row = db.execute("SELECT * FROM nodes WHERE task_id=? AND type='intent' AND status='pending' "
                              "ORDER BY created LIMIT 1", (tid,)).fetchone()
             if not row:
                 return None
             lease = uuid.uuid4().hex
-            db.execute("UPDATE nodes SET status='running', lease=?, updated=? WHERE id=?", (lease, _now(), row["id"]))
+            expires = _now() + ttl
+            db.execute("UPDATE nodes SET status='running', lease=?, lease_expires=?, updated=? WHERE id=?",
+                       (lease, expires, _now(), row["id"]))
             ids = [r["asset_id"] for r in db.execute(
                 "SELECT asset_id FROM anchors WHERE node_id=? AND role='target'", (row["id"],))]
-            return {"id": row["id"], "lease": lease, "title": row["title"],
+            return {"id": row["id"], "lease": lease, "lease_expires": expires, "title": row["title"],
                     "instructions": json.loads(row["body"]).get("instructions", ""),
                     "assets": self._asset_view(db, ids), "goal": t["goal"]}
 
@@ -279,7 +383,7 @@ class Store:
                 raise KeyError("unknown intent")
             body = json.loads(row["body"])
             body["summary"] = summary
-            db.execute("UPDATE nodes SET status=?, body=?, updated=? WHERE id=?",
+            db.execute("UPDATE nodes SET status=?, body=?, lease=NULL, lease_expires=NULL, updated=? WHERE id=?",
                        (status, json.dumps(body), _now(), intent_id))
             self._bump(db, row["task_id"])
         return {"intent_id": intent_id, "status": status}
@@ -292,17 +396,42 @@ class Store:
     def requeue_running(self, tid: str) -> int:
         """After an engine restart: orphaned leases go back to pending."""
         with self.tx() as db:
-            cur = db.execute("UPDATE nodes SET status='pending', lease=NULL WHERE task_id=? AND type='intent' "
+            cur = db.execute("UPDATE nodes SET status='pending', lease=NULL, lease_expires=NULL WHERE task_id=? AND type='intent' "
                              "AND status='running'", (tid,))
             return cur.rowcount
 
     # ---------------------------------------------------- worker-side (leased)
     def _lease(self, db, lease: str) -> tuple[sqlite3.Row, sqlite3.Row]:
-        row = db.execute("SELECT * FROM nodes WHERE lease=? AND type='intent' AND status='running'",
-                         (lease,)).fetchone() if lease else None
+        row = db.execute("SELECT * FROM nodes WHERE lease=? AND type='intent' AND status='running' "
+                         "AND (lease_expires IS NULL OR lease_expires>?)", (lease, _now())).fetchone() if lease else None
         if not row:
             raise PermissionError("invalid or expired lease: you may only write while your intent is running")
         return row, self._task(row["task_id"])
+
+    def check_lease(self, lease: str) -> dict:
+        """For tool servers: may this lease run a tool right now?"""
+        with self.lock:
+            try:
+                it, t = self._lease(self.db, lease)
+            except PermissionError:
+                return {"valid": False}
+            return {"valid": True, "task_id": t["id"], "intent_id": it["id"], "lease_expires": it["lease_expires"]}
+
+    def record_output(self, lease: str, tool: str, result: Any) -> dict:
+        """Called by tool servers (not agents) after a tool ran under `lease`."""
+        text = _haystack(result)
+        with self.tx() as db:
+            it, t = self._lease(db, lease)
+            db.execute("INSERT INTO tool_outputs(task_id,intent_id,tool,text,created) VALUES(?,?,?,?,?)",
+                       (t["id"], it["id"], tool[:80], text, _now()))
+        return {"recorded": True, "chars": len(text)}
+
+    def _grounded(self, db, tid: str, quote: str) -> bool:
+        frags = _fragments(quote)
+        if sum(len(f) for f in frags) < MIN_QUOTE_CHARS:
+            return False
+        return all(db.execute("SELECT 1 FROM tool_outputs WHERE task_id=? AND instr(text, ?)>0 LIMIT 1",
+                              (tid, f)).fetchone() for f in frags)
 
     def task_of_lease(self, lease: str) -> str:
         with self.lock:
@@ -360,11 +489,19 @@ class Store:
             raise ValueError("a finding needs at least one evidence quote copied verbatim from tool output")
         with self.tx() as db:
             it, t = self._lease(db, lease)
+            flags = [self._grounded(db, t["id"], e) for e in evidence]
+            if self.evidence_mode == "strict" and not all(flags):
+                bad = "; ".join(repr(e[:160]) for e, ok in zip(evidence, flags) if not ok)
+                raise ValueError(
+                    f"evidence not found verbatim in any tool output recorded for this task: {bad}. Copy quotes "
+                    f"exactly from a fetch/scan/recon tool result (called with your lease), at least "
+                    f"{MIN_QUOTE_CHARS} characters; join separate parts with '...'.")
             dup = [r for r in db.execute("SELECT id,body FROM nodes WHERE task_id=? AND type='finding'", (t["id"],))
                    if _norm(json.loads(r["body"]).get("_t", "")) == _norm(title)]
             if dup:  # merge evidence into the existing finding instead of duplicating it
                 body = json.loads(dup[0]["body"])
                 body["evidence"] = list(dict.fromkeys(body.get("evidence", []) + evidence))
+                body["grounded"] = [self._grounded(db, t["id"], e) for e in body["evidence"]]
                 db.execute("UPDATE nodes SET body=?, updated=? WHERE id=?", (json.dumps(body), _now(), dup[0]["id"]))
                 fid, merged = dup[0]["id"], True
             else:
@@ -372,7 +509,8 @@ class Store:
                 db.execute("INSERT INTO nodes(id,task_id,type,title,body,status,severity,created,updated) "
                            "VALUES(?,?,?,?,?,?,?,?,?)",
                            (fid, t["id"], "finding", title.strip(),
-                            json.dumps({"_t": title, "description": description, "evidence": evidence}),
+                            json.dumps({"_t": title, "description": description, "evidence": evidence,
+                                        "grounded": flags}),
                             "unverified", severity, _now(), _now()))
             db.execute("INSERT OR IGNORE INTO edges VALUES(?,?,?)", (it["id"], fid, "proves"))
             ids, _ = self._asset_ids(db, t["scope"], asset_refs or [], create=True)
@@ -380,7 +518,11 @@ class Store:
                 db.execute("INSERT OR IGNORE INTO task_assets VALUES(?,?)", (t["id"], aid))
                 db.execute("INSERT OR IGNORE INTO anchors VALUES(?,?,?)", (fid, aid, "observed"))
             self._bump(db, t["id"])
-        return {"finding_id": fid, "merged_into_existing": merged}
+        out = {"finding_id": fid, "merged_into_existing": merged, "evidence_grounded": flags}
+        if not all(flags):
+            out["note"] = ("some evidence was not found verbatim in recorded tool output; the finding is kept "
+                           "but labelled ungrounded. Prefer exact quotes from tool results.")
+        return out
 
     def complete_intent(self, lease: str, status: str, summary: str) -> dict:
         with self.lock:
@@ -430,6 +572,7 @@ class Store:
                                          "ORDER BY created DESC LIMIT 40", (tid,))]
             findings = [{"id": r["id"], "title": r["title"], "severity": r["severity"], "status": r["status"],
                          "evidence_count": len(json.loads(r["body"]).get("evidence", [])),
+                         "grounding": _grounding(json.loads(r["body"]).get("grounded", [])),
                          "assets": self._anchored(db, r["id"])}
                         for r in db.execute("SELECT * FROM nodes WHERE task_id=? AND type='finding' "
                                             "ORDER BY created", (tid,))]
@@ -480,9 +623,11 @@ class Store:
                 L.append("_none_")
             for f in fs:
                 b = json.loads(f["body"])
-                L += ["", f"### [{f['severity'].upper()}] {f['title']}  ({f['status']})",
+                ev, gr = b.get("evidence", []), b.get("grounded", [])
+                L += ["", f"### [{f['severity'].upper()}] {f['title']}  ({f['status']}, evidence {_grounding(gr)})",
                       f"Assets: {', '.join(self._anchored(self.db, f['id'])) or '-'}", "", b.get("description", ""),
-                      "", "Evidence:"] + [f"> {e}" for e in b.get("evidence", [])]
+                      "", f"Evidence ({sum(gr)}/{len(ev)} grounded in recorded tool output):"]
+                L += [f"> {'[UNGROUNDED] ' if gr and not gr[i] else ''}{e}" for i, e in enumerate(ev)]
             L += ["", "## Facts"]
             L += [f"- {r['title']}" for r in self.db.execute(
                 "SELECT title FROM nodes WHERE task_id=? AND type='fact' ORDER BY created", (tid,))] or ["_none_"]

@@ -15,8 +15,9 @@ import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 PY = sys.executable
-G_PORT, K_PORT = 18081, 18083
+G_PORT, K_PORT, F_PORT = 18081, 18083, 18082
 GRAPHD = f"http://127.0.0.1:{G_PORT}"
+TOOL_TOKEN = "test-tool-token"
 procs: list[subprocess.Popen] = []
 
 
@@ -71,10 +72,62 @@ def contract_check():
                                    for t in tl["mcp"]["tools"]} for d in docs if d and d["kind"] == "AgentTemplate"}
     ok &= not (tpl["loop-planner"] & tpl["loop-worker"])
     check(ok, "tool-binding contract: templates only bind tools graphd serves; planner/worker sets disjoint")
+    unleased = [f"{srv}.{t.name}" for srv, mod in (("fetchd", fetchd), ("scand", scand), ("reconsd", reconsd))
+                for t in asyncio.run(mod.mcp.list_tools()) if "lease" not in t.input_schema.get("required", [])]
+    check(not unleased, f"every fetchd/scand/reconsd tool requires a lease ({unleased or 'ok'})")
+
+
+def store_unit_checks():
+    """In-process checks of lease expiry and evidence grounding (no servers)."""
+    from loopkit.store import Store
+    s = Store(":memory:", evidence_mode="flag")
+    tid = s.create_task("unit")["task_id"]
+    s.add_intent(tid, "a", "x")
+    s.add_intent(tid, "b", "x")
+    a = s.claim_next(tid, ttl_s=0.2)
+    s.record_output(a["lease"], "fetch_url", {"status": 200, "body": "Server: nginx/1.18.0\nX-Powered-By: PHP/7.2.1\n"})
+    r = s.add_finding(a["lease"], "old php", "medium", "d",
+                      ["X-Powered-By: PHP/7.2.1", "nginx/1.18.0 ... PHP/7.2.1", "PHP 7.2", "200"])
+    check(r["evidence_grounded"] == [True, True, False, False],
+          f"grounding: verbatim + '...' fragments pass; paraphrase and too-short quotes fail ({r['evidence_grounded']})")
+    check("partial" in str(s.overview(tid)["findings"]) and "[UNGROUNDED] PHP 7.2" in s.report(tid),
+          "flag mode keeps the finding but labels ungrounded quotes")
+    time.sleep(0.3)
+    try:
+        s.add_fact(a["lease"], "too late")
+        expired_ok = False
+    except PermissionError:
+        expired_ok = True
+    check(expired_ok and not s.check_lease(a["lease"])["valid"], "expired lease rejected for writes and tool checks")
+    b = s.claim_next(tid)  # reaps the expired intent as a side effect
+    check(s.intent_status(a["id"]) == "failed" and b and b["lease_expires"] > time.time() + 400,
+          "claim reaps expired intent to failed; default TTL applies to new leases")
+    # seeding: a fresh task starts with one claimable recon intent, so work begins without the planner
+    seeded = Store(":memory:")
+    ts = seeded.create_task("audit example.com", seed_assets=["host:example.com"])["task_id"]
+    first = seeded.claim_next(ts)
+    check(first is not None and "survey" in first["title"].lower() and seeded.state(ts)["pending"] == 0,
+          f"seed: a new task has one survey intent ready to claim ({first and first['title']!r})")
+    check(seeded.create_task("no seed", seed=False)["task_id"] and
+          seeded.claim_next(seeded.create_task("no seed", seed=False)["task_id"]) is None,
+          "seed=False leaves the graph empty (no auto intent)")
+    strict = Store(":memory:", evidence_mode="strict")
+    t2 = strict.create_task("unit")["task_id"]
+    strict.add_intent(t2, "a", "x")
+    c = strict.claim_next(t2)
+    try:
+        strict.add_finding(c["lease"], "x", "low", "d", ["never seen in any output"])
+        rejected = False
+    except ValueError:
+        rejected = True
+    check(rejected, "strict mode rejects a finding with ungrounded evidence")
 
 
 def run_task(goal, timeout=90, **engine_env):
-    t = httpx.post(f"{GRAPHD}/api/tasks", json={"goal": goal, "seed_assets": ["pod:demo/seed"]}).json()["task_id"]
+    # seed=False: these scripted-planner cases drive intent creation themselves (seeding is covered
+    # separately in store_unit_checks and seed_flow_check).
+    t = httpx.post(f"{GRAPHD}/api/tasks",
+                   json={"goal": goal, "seed_assets": ["pod:demo/seed"], "seed": False}).json()["task_id"]
     env = {"GRAPHD_URL": GRAPHD, "KAGENT_URL": f"http://127.0.0.1:{K_PORT}", "DEBOUNCE_S": "0.3",
            "POLL_S": "0.2", "WORKERS": "2", **{k: str(v) for k, v in engine_env.items()}}
     spawn(["-m", "loopkit.engine"], env, "engine")
@@ -89,10 +142,16 @@ def run_task(goal, timeout=90, **engine_env):
 
 def main():
     contract_check()
+    store_unit_checks()
     try:
-        spawn(["-m", "loopkit.graphd"], {"PORT": str(G_PORT), "DB_PATH": ":memory:"}, "graphd")
+        spawn(["-m", "loopkit.graphd"], {"PORT": str(G_PORT), "DB_PATH": ":memory:", "EVIDENCE_MODE": "strict",
+                                         "TOOL_TOKEN": TOOL_TOKEN}, "graphd")
         wait_http(f"{GRAPHD}/healthz")
-        spawn([str(ROOT / "tests/fake_kagent.py"), str(K_PORT)], {"GRAPHD_URL": GRAPHD}, "fake")
+        spawn(["-m", "loopkit.fetchd"], {"PORT": str(F_PORT), "GRAPHD_URL": GRAPHD, "TOOL_TOKEN": TOOL_TOKEN,
+                                         "FETCHD_ALLOW_PRIVATE": "1"}, "fetchd")
+        wait_http(f"http://127.0.0.1:{F_PORT}/healthz")
+        spawn([str(ROOT / "tests/fake_kagent.py"), str(K_PORT)],
+              {"GRAPHD_URL": GRAPHD, "FETCHD_URL": f"http://127.0.0.1:{F_PORT}"}, "fake")
         time.sleep(1.0)
 
         # --- 1 happy path
@@ -102,10 +161,17 @@ def main():
         check(st["tokens_used"] > 0, f"usage recorded ({st['tokens_used']} tokens)")
         rep = httpx.get(f"{GRAPHD}/api/tasks/{t}/report").text
         check("[MEDIUM] No limits" in rep and "resources: {}" in rep, "report has finding with verbatim evidence")
+        check("evidence grounded" in rep and "1/1 grounded" in rep,
+              "finding evidence grounded in fetchd output recorded under the lease (strict mode)")
         check(re.search(r"coverage: \d+/\d+", rep) is not None, "report has coverage ledger")
         g = httpx.get(f"{GRAPHD}/api/tasks/{t}/graph").json()
         check({"goal", "intent", "fact", "finding"} <= {n["type"] for n in g["nodes"]}, "graph has goal/intent/fact/finding nodes")
         check(any(e["rel"] == "spawns" for e in g["edges"]) and any(e["rel"] == "proves" for e in g["edges"]), "graph has spawns/proves edges")
+
+        # --- 1b planner whiffs its first 2 wakes, then dispatches: retries must keep the task alive
+        t1b, st1b = run_task("LATE_DISPATCH find it", PLANNER_RETRIES=2)
+        check(st1b["status"] == "done" and st1b["verdict"] == "proven",
+              f"empty early planner turns don't kill the task; it recovers ({st1b['status']}/{st1b['verdict']})")
 
         # --- 2 planner never judges -> stalled
         t2, st2 = run_task("NEVER_JUDGE please")
@@ -120,6 +186,10 @@ def main():
             "name": "add_fact", "arguments": {"lease": "forged", "text": "x"}}},
             headers={"Accept": "application/json, text/event-stream"}).json()
         check(r["result"].get("isError") is True, "forged lease rejected")
+
+        # --- 5 tool-server API needs the shared token (a worker can't forge tool output)
+        r = httpx.post(f"{GRAPHD}/api/leases/outputs", json={"lease": "x", "tool": "t", "result": "forged"})
+        check(r.status_code == 401, f"recording tool output without the tool token -> 401 ({r.status_code})")
         print("\nALL PASS")
     finally:
         for p in procs:

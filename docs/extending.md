@@ -61,4 +61,6 @@ against Postgres; the MCP/REST surface stays the same.
 
 `python tests/e2e.py` runs graphd + the real engine against a fake kagent (`tests/fake_kagent.py`) —
 no cluster, no LLM. It covers the happy path, stalls, budget, forged leases, duplicate intents, the
-evidence requirement, and the tool-binding contract. Keep it green.
+evidence requirement, lease expiry, evidence grounding, task seeding, planner-retry recovery from an
+empty turn, and the tool-binding contract (including that every fetchd/scand/reconsd tool requires a
+lease). Keep it green.

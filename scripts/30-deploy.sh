@@ -46,15 +46,28 @@ case "$FLAVOR" in
 esac
 echo "images: $LOOPKIT_IMAGE | $SCAND_IMAGE | $RECON_IMAGE  (pull=$IMAGE_PULL_POLICY, sa=$SERVICE_ACCOUNT/$SCAND_SERVICE_ACCOUNT/$RECON_SERVICE_ACCOUNT)"
 
+# Shared secret between graphd and the tool servers (lease checks + output recording). Generated
+# once and kept across redeploys; agents never see it.
+kubectl -n kagent get secret loop-tool-token >/dev/null 2>&1 || \
+  kubectl -n kagent create secret generic loop-tool-token \
+    --from-literal=token="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
+
 # Parameterized manifests (image / pull policy / service account) -> envsubst -> apply.
 for f in 20-graphd 25-fetchd 26-scand 27-reconsd 40-engine; do
   envsubst '${LOOPKIT_IMAGE} ${SCAND_IMAGE} ${RECON_IMAGE} ${IMAGE_PULL_POLICY} ${SERVICE_ACCOUNT} ${SCAND_SERVICE_ACCOUNT} ${RECON_SERVICE_ACCOUNT}' \
     < "deploy/$f.yaml" | kubectl apply -f -
 done
-kubectl -n kagent rollout status deploy/graphd   --timeout=120s
-kubectl -n kagent rollout status deploy/fetchd   --timeout=120s
-kubectl -n kagent rollout status deploy/scand    --timeout=120s
-kubectl -n kagent rollout status deploy/reconsd  --timeout=180s
+
+# Force new pods even when only the app code changed: the image tag is stable ($IMAGE_TAG, default
+# 'dev') and manifests may be byte-identical, so `kubectl apply` is a no-op and the old pods keep the
+# old code. A rollout restart makes fresh pods pull the just-(re)built image. Engine last, so it only
+# talks to already-restarted graphd/tool servers.
+kubectl -n kagent rollout restart deploy/graphd deploy/fetchd deploy/scand deploy/reconsd deploy/loop-engine
+kubectl -n kagent rollout status deploy/graphd      --timeout=120s
+kubectl -n kagent rollout status deploy/fetchd      --timeout=120s
+kubectl -n kagent rollout status deploy/scand       --timeout=120s
+kubectl -n kagent rollout status deploy/reconsd     --timeout=180s
+kubectl -n kagent rollout status deploy/loop-engine --timeout=120s
 
 # Worker-only egress (DNS + HTTP/HTTPS), generated from $EGRESS_ORIGINS (deny-by-default: empty = none).
 if [ -n "${EGRESS_ORIGINS:-}" ]; then

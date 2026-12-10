@@ -21,6 +21,10 @@ spec:
           command: ["python", "-m", "loopkit.reconsd"]
           env:
             - {name: PORT, value: "8080"}
+            # graphd address comes from the GRAPHD_SERVICE_HOST/PORT env Kubernetes injects (no DNS;
+            # see toolgate.py). Set GRAPHD_URL here to override.
+            - name: TOOL_TOKEN        # tool-server API secret (scripts/30-deploy.sh creates it)
+              valueFrom: {secretKeyRef: {name: loop-tool-token, key: token}}
           ports: [{containerPort: 8080}]
           readinessProbe: {httpGet: {path: /healthz, port: 8080}}
 ---

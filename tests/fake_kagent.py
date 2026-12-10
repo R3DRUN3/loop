@@ -6,6 +6,8 @@ engine <-> A2A <-> graphd path is exercised without a cluster or an LLM.
 
 Goal-text switches:  NEVER_JUDGE (planner never judges)   BURN (every turn reports huge usage)
 An intent titled with 'crash' returns without calling complete_intent.
+The 'web' worker fetches /page (served here) through a real fetchd, so its finding's evidence is
+grounded in recorded tool output; fabricated evidence and dead/forged leases must be rejected.
 """
 import json
 import os
@@ -15,19 +17,23 @@ import sys
 import httpx
 import uvicorn
 from starlette.applications import Starlette
-from starlette.responses import JSONResponse
+from starlette.concurrency import run_in_threadpool
+from starlette.responses import JSONResponse, PlainTextResponse
 from starlette.routing import Route
 
 GRAPHD = os.environ["GRAPHD_URL"]
+FETCHD = os.environ["FETCHD_URL"]
 PORT = int(sys.argv[1])
+WAKES: dict[str, int] = {}  # per-task planner wake counter (for LATE_DISPATCH)
+PAGE = "apiVersion: v1\nkind: Pod\nmetadata:\n  name: web-1\nspec:\n  containers:\n  - name: web\n    resources: {}\n"
 USAGE = "https://kagent.dev/extensions/usage/v1"
 _id = 0
 
 
-def mcp(tool: str, args: dict):
+def mcp(tool: str, args: dict, base: str = GRAPHD):
     global _id
     _id += 1
-    r = httpx.post(f"{GRAPHD}/mcp", json={"jsonrpc": "2.0", "id": _id, "method": "tools/call",
+    r = httpx.post(f"{base}/mcp", json={"jsonrpc": "2.0", "id": _id, "method": "tools/call",
                                           "params": {"name": tool, "arguments": args}},
                    headers={"Accept": "application/json, text/event-stream",
                             "Host": "graphd.kagent.svc.cluster.local:8080"}, timeout=20)
@@ -56,6 +62,17 @@ def planner(tid: str) -> int:
         return burn(goal)
     if "NEVER_JUDGE" in goal:
         return 1500
+    if "LATE_DISPATCH" in goal:
+        # whiff the first two wakes (dispatch nothing), then behave: the engine's planner_retries
+        # must keep the task alive instead of declaring it exhausted on the first empty turn.
+        WAKES[tid] = WAKES.get(tid, 0) + 1
+        if WAKES[tid] < 3 and not intents:
+            return 1500
+        if not intents:
+            mcp("add_intent", {"task_id": tid, "title": "inspect web", "instructions": "do it"})
+        elif not pending and ov["findings"]:
+            mcp("judge_goal", {"task_id": tid, "verdict": "proven", "summary": "recovered after empty turns"})
+        return 1500
     if not intents:
         mcp("set_todolist", {"task_id": tid, "text": "1 inspect 2 probe"})
         for t in ("inspect web", "inspect api", "crash probe"):
@@ -76,12 +93,20 @@ def worker(lease: str) -> int:
         return 1000  # returns without complete_intent
     if "web" in title:
         mcp("add_asset", {"lease": lease, "kind": "pod", "key": "demo/web-1"})
+        page = mcp("fetch_url", {"lease": lease, "url": f"http://127.0.0.1:{PORT}/page"}, FETCHD)
+        assert page.get("status") == 200, page
         mcp("add_fact", {"lease": lease, "text": "web has no resource limits", "asset_keys": ["pod:demo/web-1"]})
+        forged = mcp("fetch_url", {"lease": "forged", "url": f"http://127.0.0.1:{PORT}/page"}, FETCHD)
+        assert "_error" in forged and "lease" in forged["_error"], f"fetchd must refuse a forged lease: {forged}"
+        fake = mcp("add_finding", {"lease": lease, "title": "Runs as root", "severity": "high",
+                                   "description": "made up", "evidence": ["securityContext: runAsUser: 0"]})
+        assert "_error" in fake and "not found verbatim" in fake["_error"], f"strict mode must reject: {fake}"
         bad = mcp("add_finding", {"lease": lease, "title": "No limits", "severity": "medium",
                                   "description": "d", "evidence": [], "asset_keys": ["pod:demo/web-1"]})
         assert "_error" in bad, "finding without evidence must be rejected"
         mcp("add_finding", {"lease": lease, "title": "No limits", "severity": "medium",
-                            "description": "pod runs unbounded", "evidence": ["resources: {}"],
+                            "description": "pod runs unbounded",
+                            "evidence": ["- name: web\n      resources: {}"],  # whitespace-insensitive
                             "asset_keys": ["pod:demo/web-1"]})
     else:
         mcp("add_asset", {"lease": lease, "kind": "pod", "key": "demo/api-1"})
@@ -89,6 +114,9 @@ def worker(lease: str) -> int:
     # lease must now be dead
     late = mcp("add_fact", {"lease": lease, "text": "late write"})
     assert "_error" in late, "write after completion must be rejected"
+    if "web" in title:
+        dead = mcp("fetch_url", {"lease": lease, "url": f"http://127.0.0.1:{PORT}/page"}, FETCHD)
+        assert "_error" in dead, "tools must refuse a completed intent's lease"
     return 1200
 
 
@@ -96,10 +124,11 @@ async def handle(req):
     body = await req.json()
     text = body["params"]["message"]["parts"][0]["text"]
     try:
+        # scripted agents block on HTTP (incl. fetchd calling back to /page here): run off-loop
         if "lease:" in text:
-            tokens = worker(re.search(r"lease: (\w+)", text).group(1))
+            tokens = await run_in_threadpool(worker, re.search(r"lease: (\w+)", text).group(1))
         else:
-            tokens = planner(re.search(r"Task id: (\S+)", text).group(1))
+            tokens = await run_in_threadpool(planner, re.search(r"Task id: (\S+)", text).group(1))
         state, out = "TASK_STATE_COMPLETED", "ok"
     except Exception as e:  # surface script errors to the test log
         print("FAKE AGENT ERROR", repr(e), flush=True)
@@ -110,6 +139,11 @@ async def handle(req):
         "metadata": {USAGE: {"totalTokens": tokens}}}}})
 
 
-app = Starlette(routes=[Route("/agents/{ns}/{name}", handle, methods=["POST"])])
+async def page(_):
+    return PlainTextResponse(PAGE)
+
+
+app = Starlette(routes=[Route("/agents/{ns}/{name}", handle, methods=["POST"]),
+                        Route("/page", page, methods=["GET"])])
 if __name__ == "__main__":
     uvicorn.run(app, host="127.0.0.1", port=PORT, log_level="warning")
