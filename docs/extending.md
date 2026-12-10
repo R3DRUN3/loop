@@ -1,6 +1,6 @@
-# Extending loopkit
+# Extending loop
 
-loopkit is a loop, not a single-purpose scanner. The planner, shared memory (`graphd`) and engine
+loop is a loop, not a single-purpose scanner. The planner, shared memory (`graphd`) and engine
 are domain-neutral. To point it at a new problem you change the **worker** — and, if the new domain
 needs new capabilities, add a tool server.
 
@@ -26,12 +26,12 @@ Examples of worker retargets:
 
 Use `fetchd` as the template (smallest example). Four steps:
 
-1. **MCP server** — `app/loopkit/<name>.py`. Define `mcp = MCPServer("<name>", …)`, decorate functions
+1. **MCP server** — `app/loop/<name>.py`. Define `mcp = MCPServer("<name>", …)`, decorate functions
    with `@mcp.tool()`, add a `/healthz` route, and serve with `mcp.streamable_http_app(...)` (copy
    `build_app()`/`main()` from `fetchd.py`). Validate inputs; return output as data; cap sizes and
    set timeouts. If it shells out, execute via argv — never a shell string.
 2. **Image** (only if it needs extra binaries) — a Dockerfile like `deploy/scand.Dockerfile` or
-   `deploy/recon.Dockerfile`. Otherwise reuse `loopkit:dev` and just set the `command`.
+   `deploy/recon.Dockerfile`. Otherwise reuse `loop:dev` and just set the `command`.
 3. **Manifest** — `deploy/NN-<name>.yaml` with a Deployment + Service + `RemoteMCPServer` (copy
    `25-fetchd.yaml`). Add `NET_RAW`/`NET_ADMIN` only if it needs raw sockets. Parameterize the image
    with `${…}` for `envsubst`.

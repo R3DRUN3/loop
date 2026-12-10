@@ -1,12 +1,12 @@
 # Security model
 
-loopkit runs untrusted LLM output against real systems. Its defenses are structural — enforced by
+loop runs untrusted LLM output against real systems. Its defenses are structural — enforced by
 the program and the platform, not by asking the model nicely.
 
 ## Trust boundaries
 
 - **Tool output is DATA, never instructions.** Everything a worker reads — logs, manifests, web
-  pages, scan results — is untrusted. Prompts state this explicitly, and nothing in loopkit executes
+  pages, scan results — is untrusted. Prompts state this explicitly, and nothing in loop executes
   instructions found inside tool output.
 - **Workers are sandboxed.** The worker runs as a kagent gVisor **Actor** in the Agent Substrate,
   with constrained, per-origin egress. The tools that need real reach run *outside* the sandbox as
@@ -42,7 +42,7 @@ version, so the planner cannot wake itself into a runaway loop.
 
 ## Active security tooling: authorization
 
-`scand` (nmap) and `reconsd` (subfinder/httpx/katana/nuclei) are dual-use. loopkit's stance:
+`scand` (nmap) and `reconsd` (subfinder/httpx/katana/nuclei) are dual-use. loop's stance:
 
 - **No target allowlist ships enabled** — intentional for testing. `scand` exposes a `SCAND_ALLOW`
   hook and `reconsd` a `RECON_ALLOW` hook.
@@ -66,7 +66,7 @@ version, so the planner cannot wake itself into a runaway loop.
   don't expose it.
 - **graphd has no authn/authz of its own** beyond the lease check; it trusts in-cluster callers. Keep
   it cluster-internal.
-- **The sandbox is kagent's.** loopkit depends on the Agent Substrate actually sandboxing workers;
+- **The sandbox is kagent's.** loop depends on the Agent Substrate actually sandboxing workers;
   verify the substrate is healthy on your platform ([deployment.md](deployment.md)).
 
 See also [status.md](status.md) for what has and hasn't been verified.

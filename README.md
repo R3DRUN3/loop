@@ -1,14 +1,14 @@
-# loopkit
+# loop
 
 **An autonomous, Kubernetes-native AI automation platform.**
 
-Hand loopkit a goal. A planner and a pool of workers — LLM agents running on your cluster — explore
+Hand loop a goal. A planner and a pool of workers — LLM agents running on your cluster — explore
 the problem, take actions through real tools, and write back every observation and finding to a
 shared graph, each finding backed by verbatim evidence. The loop runs itself: it decides what to do
 next, fans work out to parallel sandboxed workers, tracks a token budget, and stops when the goal is
 met or exhausted.
 
-loopkit is built on [kagent](https://kagent.dev) 1.0 and its gVisor **Agent Substrate**, so the
+loop is built on [kagent](https://kagent.dev) 1.0 and its gVisor **Agent Substrate**, so the
 agents that touch the outside world run sandboxed, and anything they read back is treated as
 untrusted data — never as instructions.
 
@@ -22,14 +22,14 @@ untrusted data — never as instructions.
 
 ---
 
-## Why loopkit
+## Why loop
 
 - **Autonomous.** You give a goal, not a script. The engine wakes the planner on graph changes,
   the planner dispatches intents, workers execute them in parallel, and the loop terminates on a
   reasoned verdict or a token budget — no human in the inner loop.
 - **Kubernetes-native.** Everything is a manifest. Agents, memory, tools and the engine are pods and
   CRDs; scaling workers is one env var; the whole system installs with four scripts.
-- **Domain-agnostic.** The planner, shared memory and engine never change. To retarget loopkit at a
+- **Domain-agnostic.** The planner, shared memory and engine never change. To retarget loop at a
   new problem you swap only the **worker's tools and prompt**. The same loop does Kubernetes
   reliability audits, authorized security assessments, web recon, or any "investigate a space and
   report what matters" task.
@@ -87,9 +87,9 @@ export FOUNDRY_API_KEY=...       # in your shell only — never commit it
 scripts/00-cluster.sh            # create k3d on k3s >= 1.37 (+ tmpfs for the substrate)
 scripts/10-kagent.sh             # install kagent + Agent Substrate
 scripts/20-model.sh              # ModelConfig + API-key Secret
-scripts/30-deploy.sh             # build images, load, deploy loopkit (= 30-deploy.sh k3d)
+scripts/30-deploy.sh             # build images, load, deploy loop (= 30-deploy.sh k3d)
 
-scripts/run-task.sh "Find reliability and hygiene problems in namespace loopkit-demo"
+scripts/run-task.sh "do a security scan against <target>"
 ```
 
 A clean rebuild is just those four scripts in order — verified from scratch with no manual steps.
@@ -102,7 +102,7 @@ python tests/e2e.py              # must print ALL PASS
 
 ## Deploy on any Kubernetes
 
-Only `scripts/00-cluster.sh` is k3d-specific. Everything loopkit ships is flavor-neutral;
+Only `scripts/00-cluster.sh` is k3d-specific. Everything loop ships is flavor-neutral;
 `scripts/30-deploy.sh <flavor>` adapts image delivery and per-flavor patches:
 
 | flavor | image delivery |
@@ -118,7 +118,7 @@ Bring your own cluster (k8s >= 1.37 with kagent installed), then run `20`/`30` a
 
 ## Use cases
 
-loopkit is a loop, not a single-purpose tool. Some things it already does or is built to do:
+loop is a loop, not a single-purpose tool. Some things it already does or is built to do:
 
 - **Kubernetes reliability & hygiene** — audit namespaces for crash loops, missing probes/limits,
   QoS, RBAC and PodSecurity gaps (the bundled demo target).
@@ -138,13 +138,13 @@ loopkit is a loop, not a single-purpose tool. Some things it already does or is 
 | [Deployment](docs/deployment.md) | Scripts, flavors, the tmpfs requirement, BYO cluster, caveats |
 | [Tools & networking](docs/tools.md) | The out-of-sandbox MCP pattern, egress model, fetchd/scand/reconsd |
 | [Security model](docs/security.md) | Trust boundaries, leases, evidence, least privilege, authorization |
-| [Extending loopkit](docs/extending.md) | Retarget to a new domain; add tool servers; swap models |
+| [Extending loop](docs/extending.md) | Retarget to a new domain; add tool servers; swap models |
 | [Status & limitations](docs/status.md) | What is verified, what isn't, known constraints |
 
 ## Repository layout
 
 ```
-app/loopkit/     graphd, engine, agents' MCP tool servers (fetchd/scand/reconsd), store, a2a client
+app/loop/     graphd, engine, agents' MCP tool servers (fetchd/scand/reconsd), store, a2a client
 deploy/          numbered manifests (10 model → 50 demo target) + flavors/ overlays
 scripts/         00-cluster · 10-kagent · 20-model · 30-deploy · run-task
 tests/           e2e.py (graph + engine against a fake kagent), fake_kagent.py

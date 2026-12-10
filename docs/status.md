@@ -1,6 +1,6 @@
 # Status & limitations
 
-loopkit is a working **proof of concept**. This page is the honest ledger of what has been verified,
+loop is a working **proof of concept**. This page is the honest ledger of what has been verified,
 what hasn't, and the known constraints — so nothing in the README over-promises.
 
 ## Verified
@@ -11,7 +11,7 @@ what hasn't, and the known constraints — so nothing in the README over-promise
 - **From-scratch scripted deploy** — on a live **k3s v1.37.3 + kagent 1.0.1** cluster, `00`→`10`→`20`
   →`30` brings up a clean cluster with both agents reaching `Ready` and no manual steps (with the
   `/var/lib/ate` tmpfs fix in `00-cluster.sh`).
-- **Real loop end-to-end** — a `run-task.sh` run against `loopkit-demo` had the planner dispatch
+- **Real loop end-to-end** — a `run-task.sh` run against `loop-demo` had the planner dispatch
   intents and workers return evidence-backed findings via the Foundry DeepSeek model (crasher
   CrashLoopBackOff root-caused to its `exit 1` command, missing probes/limits, BestEffort QoS,
   default-SA token automount, no NetworkPolicy/quota, …).
@@ -48,7 +48,7 @@ what hasn't, and the known constraints — so nothing in the README over-promise
 ## If something's wrong, check this first
 
 ```bash
-kubectl -n kagent get agents          # both Ready=True?  if not → substrate, not loopkit
+kubectl -n kagent get agents          # both Ready=True?  if not → substrate, not loop
 kubectl -n kagent get pods            # graphd/engine/fetchd/scand/reconsd Running?
 kubectl -n ate-system get pods        # substrate healthy?
 kubectl -n kagent logs deploy/loop-engine --tail=100

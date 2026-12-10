@@ -1,6 +1,6 @@
 # Architecture
 
-loopkit implements an ARTEX-style exploration loop as a set of Kubernetes workloads. A planner
+loop implements an ARTEX-style exploration loop as a set of Kubernetes workloads. A planner
 decides *what to investigate*, workers *do the investigating* in sandboxes, and everything they learn
 flows through one shared graph. An event-driven engine ties them together and knows when to stop.
 
@@ -20,7 +20,7 @@ the model is swappable without code changes.
 
 ## Data model (graphd)
 
-graphd keeps three linked structures plus bookkeeping, all in SQLite (`app/loopkit/store.py`):
+graphd keeps three linked structures plus bookkeeping, all in SQLite (`app/loop/store.py`):
 
 - **Asset graph** — what exists. Entities are `kind:key` (e.g. `pod:payments/web-1`,
   `host:example.com`), deduplicated by the program, optionally parented. Asset kinds are free-form,
@@ -103,7 +103,7 @@ Three invariants are enforced in graphd, not in prompts:
 
 ## ARTEX → Kubernetes mapping
 
-| ARTEX concept | loopkit |
+| ARTEX concept | loop |
 |---|---|
 | Asset graph + exploration graph + anchors + coverage ledger | `graphd` (SQLite) |
 | Planner agent | `AgentTemplate/loop-planner` (graph read + `add_intent`, `judge_goal`) |
