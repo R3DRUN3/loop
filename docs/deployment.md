@@ -1,0 +1,93 @@
+# Deployment
+
+loopkit installs with four numbered scripts. `00`/`10` bootstrap a local cluster + kagent; `20`/`30`
+are identical on every Kubernetes flavor.
+
+## Prerequisites
+
+- `docker`, `kubectl`, `envsubst` (from gettext).
+- Local only: `k3d` and the `kagent` CLI.
+- A model: an Azure AI Foundry (DeepSeek) deployment by default; set `FOUNDRY_*` in `.env`, or point
+  `deploy/10-model.yaml` at another provider.
+- Kubernetes **>= 1.37** (kagent 1.0 needs `PodCertificateRequest` / `ClusterTrustBundle` GA).
+
+## The four scripts
+
+```bash
+cp .env.example .env            # fill FOUNDRY_*; keep FLAVOR=k3d for local
+export FOUNDRY_API_KEY=...       # shell only; never commit
+
+scripts/00-cluster.sh            # k3d: delete+recreate on k3s >= 1.37, mount tmpfs for the substrate
+scripts/10-kagent.sh             # install kagent + Agent Substrate (retries the install's Postgres race)
+scripts/20-model.sh             # apply ModelConfig + API-key Secret (needs $FOUNDRY_API_KEY)
+scripts/30-deploy.sh [flavor]    # build/ship images, deploy loopkit + demo target
+scripts/run-task.sh "<goal>"     # start a task, poll, print the report
+```
+
+`.env` is gitignored and holds your API key — it must never be committed.
+
+## The tmpfs requirement (local/nested clusters)
+
+The Agent Substrate composes each actor's root filesystem under `/var/lib/ate`, which requires
+`mknod` to create overlay **whiteout** device nodes. **k3d node roots are overlayfs, and overlay
+refuses `mknod`** — so without a fix the golden actor build fails with
+`mknodat: operation not permitted`, and agents are stuck `Ready=False` / `GoldenActorCrashed`. No
+capability grant fixes it; it's a filesystem limitation (confirmed: the node itself can't `mknod` on
+overlay, but can on tmpfs).
+
+`scripts/00-cluster.sh` backs `/var/lib/ate` with **tmpfs** on every node (size `ATE_TMPFS_SIZE`,
+default `6g`) before kagent installs, so golden builds succeed on the first try. **Any other
+overlay-backed local flavor (kind, minikube with the docker driver) needs the same non-overlay
+backing** for `/var/lib/ate`. Real-node clusters (cloud, OpenShift, VM-based minikube) use a real
+filesystem and don't have this problem.
+
+## Flavor matrix
+
+Only `00-cluster.sh` is k3d-specific. `30-deploy.sh <flavor>` adapts image delivery and per-flavor
+patches:
+
+| flavor | image delivery | extra |
+|---|---|---|
+| `k3d` (default) | `k3d image import` | public-DNS patch for fetchd/scand/reconsd (k3d-on-Tailscale CoreDNS quirk) |
+| `kind` | `kind load docker-image` | normal cluster DNS |
+| `minikube` | `minikube image load` | normal cluster DNS |
+| `cloud` | `docker push $IMAGE_REGISTRY` | EKS / AKS / GKE / upstream |
+| `openshift` | `docker push $IMAGE_REGISTRY` | installs SCCs so `scand` may use `NET_RAW`/`NET_ADMIN` |
+
+What `30-deploy.sh` parameterizes via `envsubst`: `$LOOPKIT_IMAGE`, `$SCAND_IMAGE`, `$RECON_IMAGE`,
+`imagePullPolicy`, and the service accounts. Overlays in `deploy/flavors/` (`k3d-dns-patch.yaml`,
+`openshift-rbac.yaml`) are applied only for their flavor.
+
+## Bring your own cluster (cloud / OpenShift / upstream)
+
+Skip `00-cluster.sh`. On a cluster that already has kagent installed (k8s >= 1.37):
+
+```bash
+IMAGE_REGISTRY=ghcr.io/you scripts/20-model.sh
+IMAGE_REGISTRY=ghcr.io/you scripts/30-deploy.sh cloud     # or: openshift / kind / minikube
+```
+
+## Portability caveats (honest)
+
+- **The gVisor Agent Substrate is kagent's layer, not loopkit's.** loopkit's own workloads (graphd,
+  fetchd, scand, reconsd, engine, agents) are portable, but whether kagent's gVisor actors come up
+  depends on the node. Nested gVisor on kind/minikube/k3d isn't guaranteed; managed nodes
+  (EKS/AKS/GKE) and OpenShift may need node-level settings. Verified working on **k3s v1.37.3 +
+  kagent 1.0.1** (with the tmpfs fix). If agents stay `Pending`/`Ready=False`, that's the substrate —
+  check `kubectl -n kagent get agents` and the atelet logs, not loopkit's pods.
+- **StorageClass:** graphd's PVC needs a default StorageClass (most flavors have one; bare upstream
+  may not).
+- **OpenShift:** the shipped SCCs cover loopkit's pods; the substrate components may need their own.
+- **Restricted egress:** fetchd/scand/reconsd reach the internet via normal pod egress. If your
+  cluster blocks pod egress or DNS, grant it to those pods — they're the only web-facing ones.
+
+## Operating notes
+
+- **Health first:** `kubectl -n kagent get agents` should show `Ready=True`. If not, it's almost
+  always the substrate layer (see above).
+- **Scale workers:** `kubectl -n kagent set env deploy/loop-engine WORKERS=N` or edit
+  `deploy/40-engine.yaml`.
+- **Iterate on code:** after editing `app/loopkit/*`, re-run `scripts/30-deploy.sh` — it rebuilds,
+  reloads and re-applies; kagent re-snapshots changed workloads automatically.
+- **kagent install Postgres race:** `10-kagent.sh` retries `kagent install` (idempotent) to absorb a
+  cold-cluster "database system is shutting down" race.
