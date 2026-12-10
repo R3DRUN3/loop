@@ -2,6 +2,8 @@
 
 **An autonomous, Kubernetes-native AI automation platform.**
 
+Loop is mainly engineered for authorised, AI-based penetration test but it sufficiently agnostic to cover many other automation use cases.  
+
 Hand loop a goal. A planner and a pool of workers — LLM agents running on your cluster — explore
 the problem, take actions through real tools, and write back every observation and finding to a
 shared graph, each finding backed by verbatim evidence. The loop runs itself: it decides what to do
