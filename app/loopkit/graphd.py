@@ -10,6 +10,8 @@ tool names at bind time, so run tests/e2e.py (or scripts/check-tools.sh) after a
 """
 from __future__ import annotations
 
+import base64
+import binascii
 import functools
 import hmac
 import logging
@@ -32,6 +34,14 @@ STORE = Store(os.environ.get("DB_PATH", ":memory:"),
 TOOL_TOKEN = os.environ.get("TOOL_TOKEN", "")
 if not TOOL_TOKEN:
     logging.getLogger("graphd").warning("TOOL_TOKEN unset: /api/leases/* is unauthenticated (dev only)")
+
+# HTTP Basic auth for the control API (/api/tasks, /api/intents, reports, ...). The engine and any
+# external integration send it. Empty API_PASSWORD leaves the control API open (local dev only).
+# The lease endpoints (/api/leases/*) keep their own TOOL_TOKEN; /healthz and /mcp stay open.
+API_USER = os.environ.get("API_USER", "loop")
+API_PASSWORD = os.environ.get("API_PASSWORD", "")
+if not API_PASSWORD:
+    logging.getLogger("graphd").warning("API_PASSWORD unset: the control API (/api/tasks ...) is unauthenticated (dev only)")
 
 mcp = MCPServer(
     "graphd",
@@ -168,12 +178,44 @@ def _guard(fn):
     return wrapper
 
 
+def _api_auth(req: Request) -> bool:
+    """HTTP Basic auth for the control API. Empty API_PASSWORD = open (dev only). The username and
+    password are compared in constant time so a wrong one leaks nothing through timing."""
+    if not API_PASSWORD:
+        return True
+    scheme, _, raw = req.headers.get("authorization", "").partition(" ")
+    if scheme.lower() != "basic":
+        return False
+    try:
+        user, _, pw = base64.b64decode(raw, validate=True).decode("utf-8", "replace").partition(":")
+    except (binascii.Error, ValueError):
+        return False
+    ok_user = hmac.compare_digest(user, API_USER)
+    ok_pw = hmac.compare_digest(pw, API_PASSWORD)
+    return ok_user and ok_pw
+
+
+def _api(fn):
+    """Like _guard, but first require HTTP Basic auth (401 otherwise). For the control routes;
+    the lease routes use _guard + TOOL_TOKEN instead."""
+    guarded = _guard(fn)
+
+    @functools.wraps(fn)
+    async def wrapper(req: Request):
+        if not _api_auth(req):
+            return JSONResponse({"error": "unauthorized"}, status_code=401,
+                                headers={"WWW-Authenticate": 'Basic realm="loop", charset="UTF-8"'})
+        return await guarded(req)
+    return wrapper
+
+
 @mcp.custom_route("/healthz", methods=["GET"])
 async def healthz(_: Request):
     return PlainTextResponse("ok")
 
 
 @mcp.custom_route("/api/tasks", methods=["GET", "POST"])
+@_api
 async def tasks(req: Request):
     if req.method == "POST":
         b = await _body(req)
@@ -185,26 +227,26 @@ async def tasks(req: Request):
 
 
 @mcp.custom_route("/api/tasks/{tid}/state", methods=["GET"])
-@_guard
+@_api
 async def task_state(req: Request):
     return _j(STORE.state(req.path_params["tid"]))
 
 
 @mcp.custom_route("/api/tasks/{tid}/claim", methods=["POST"])
-@_guard
+@_api
 async def task_claim(req: Request):
     b = await _body(req)
     return _j({"intent": STORE.claim_next(req.path_params["tid"], b.get("ttl_s"))})
 
 
 @mcp.custom_route("/api/tasks/{tid}/requeue", methods=["POST"])
-@_guard
+@_api
 async def task_requeue(req: Request):
     return _j({"requeued": STORE.requeue_running(req.path_params["tid"])})
 
 
 @mcp.custom_route("/api/tasks/{tid}/usage", methods=["POST"])
-@_guard
+@_api
 async def task_usage(req: Request):
     b = await _body(req)
     STORE.record_usage(req.path_params["tid"], b.get("role", "?"), int(b.get("tokens", 0)))
@@ -212,26 +254,26 @@ async def task_usage(req: Request):
 
 
 @mcp.custom_route("/api/tasks/{tid}/status", methods=["POST"])
-@_guard
+@_api
 async def task_status(req: Request):
     b = await _body(req)
     return _j(STORE.set_status(req.path_params["tid"], b["status"], b.get("summary", "")))
 
 
 @mcp.custom_route("/api/tasks/{tid}/report", methods=["GET"])
-@_guard
+@_api
 async def task_report(req: Request):
     return PlainTextResponse(STORE.report(req.path_params["tid"]), media_type="text/markdown")
 
 
 @mcp.custom_route("/api/tasks/{tid}/graph", methods=["GET"])
-@_guard
+@_api
 async def task_graph(req: Request):
     return _j(STORE.graph(req.path_params["tid"]))
 
 
 @mcp.custom_route("/api/intents/{iid}", methods=["GET", "POST"])
-@_guard
+@_api
 async def intent(req: Request):
     iid = req.path_params["iid"]
     if req.method == "GET":

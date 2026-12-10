@@ -52,6 +52,17 @@ kubectl -n kagent get secret loop-tool-token >/dev/null 2>&1 || \
   kubectl -n kagent create secret generic loop-tool-token \
     --from-literal=token="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
 
+# HTTP Basic auth for the control API (/api/tasks, /api/intents, reports). The engine and any
+# external integration authenticate with it. Pin API_USER/API_PASSWORD in .env, else a random
+# password is generated once and kept across redeploys.
+if ! kubectl -n kagent get secret loop-api-auth >/dev/null 2>&1; then
+  api_pw="${API_PASSWORD:-$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')}"
+  kubectl -n kagent create secret generic loop-api-auth \
+    --from-literal=user="${API_USER:-loop}" --from-literal=password="$api_pw"
+  echo ">> loop-api-auth created (user=${API_USER:-loop}). Read the password with:"
+  echo "   kubectl -n kagent get secret loop-api-auth -o jsonpath='{.data.password}' | base64 -d; echo"
+fi
+
 # Parameterized manifests (image / pull policy / service account) -> envsubst -> apply.
 # 28-tool-egress: the NetworkPolicy that keeps the tool pods off private ranges.
 for f in 20-graphd 25-fetchd 26-scand 27-reconsd 28-tool-egress 40-engine; do

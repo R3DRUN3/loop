@@ -91,6 +91,17 @@ IMAGE_REGISTRY=ghcr.io/you scripts/30-deploy.sh cloud     # or: openshift / kind
   always the substrate layer (see above).
 - **Scale workers:** `kubectl -n kagent set env deploy/loop-engine WORKERS=N` or edit
   `deploy/40-engine.yaml`.
+- **Control-API auth:** the REST API uses HTTP Basic auth from the `loop-api-auth` Secret (created by
+  `30-deploy.sh`; pin `API_USER`/`API_PASSWORD` in `.env` to integrate a known credential). Read the
+  generated password and call the API:
+  ```bash
+  U=$(kubectl -n kagent get secret loop-api-auth -o jsonpath='{.data.user}' | base64 -d)
+  P=$(kubectl -n kagent get secret loop-api-auth -o jsonpath='{.data.password}' | base64 -d)
+  kubectl -n kagent port-forward svc/graphd 18080:8080 &
+  curl -s -u "$U:$P" localhost:18080/api/tasks -d '{"goal":"...","seed_assets":["url:https://..."]}'
+  ```
+  Expose it to external tools only through a TLS-terminating Ingress/gateway (Basic auth is
+  base64, not encrypted).
 - **Iterate on code:** after editing `app/loopkit/*`, re-run `scripts/30-deploy.sh` — it rebuilds,
   reloads and re-applies; kagent re-snapshots changed workloads automatically.
 - **kagent install Postgres race:** `10-kagent.sh` retries `kagent install` (idempotent) to absorb a

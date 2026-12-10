@@ -55,7 +55,9 @@ loop runs in: loop is an external scanner (see [security.md](security.md#externa
 
 **Engine REST API** (served by graphd): `POST /api/tasks`, `GET …/state`, `POST …/claim`,
 `POST …/requeue`, `POST …/usage`, `POST …/status`, `GET …/report`, `GET …/graph`,
-`GET|POST /api/intents/{iid}`. `claim` accepts `{"ttl_s": …}` for the lease lifetime.
+`GET|POST /api/intents/{iid}`. `claim` accepts `{"ttl_s": …}` for the lease lifetime. **All of these
+require HTTP Basic auth** (`API_USER`/`API_PASSWORD`, the `loop-api-auth` Secret); the engine and any
+external integration send it. `/healthz` and the MCP endpoint (`/mcp`) are the only unauthenticated routes.
 
 **Tool-server API** (served by graphd, requires header `X-Loop-Tool-Token`): `POST /api/leases/check`
 (is this lease live?) and `POST /api/leases/outputs` (record a tool result). Used by
@@ -116,7 +118,8 @@ Three invariants are enforced in graphd, not in prompts:
 | `GRAPHD_URL`, `KAGENT_URL`, `KAGENT_NAMESPACE`, `PLANNER_AGENT`, `WORKER_AGENT` | cluster defaults | Wiring. |
 
 **graphd** env: `EVIDENCE_MODE` (`strict` or `flag`, default `strict`), `LEASE_TTL_S` (default lease
-lifetime when the claimer gives none, `480`), `TOOL_TOKEN` (tool-server API secret), `DB_PATH`.
+lifetime when the claimer gives none, `480`), `TOOL_TOKEN` (tool-server API secret), `API_USER`/`API_PASSWORD` (control-API Basic auth;
+empty password = open, dev only), `DB_PATH`.
 **Tool servers** env: `GRAPHD_URL` (optional; defaults to the injected `GRAPHD_SERVICE_HOST`, so no DNS needed), `TOOL_TOKEN`, `LEASE_GATE=0` to run standalone without graphd, `LOOP_ALLOW_PRIVATE=1` (turn the external-only check off; offline tests only).
 
 ## ARTEX → Kubernetes mapping

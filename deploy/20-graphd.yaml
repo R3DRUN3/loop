@@ -31,6 +31,10 @@ spec:
             - {name: LEASE_TTL_S, value: "480"}   # default lease life when the claimer gives none
             - name: TOOL_TOKEN        # tool-server API secret (scripts/30-deploy.sh creates it)
               valueFrom: {secretKeyRef: {name: loop-tool-token, key: token}}
+            - name: API_USER        # control-API HTTP Basic auth (scripts/30-deploy.sh creates it)
+              valueFrom: {secretKeyRef: {name: loop-api-auth, key: user}}
+            - name: API_PASSWORD
+              valueFrom: {secretKeyRef: {name: loop-api-auth, key: password}}
           ports: [{containerPort: 8080}]
           readinessProbe: {httpGet: {path: /healthz, port: 8080}}
           volumeMounts: [{name: data, mountPath: /data}]

@@ -7,11 +7,15 @@
 set -euo pipefail
 GOAL="${1:?goal}"; BRIEF="${2:-}"; SEEDS="${3:-}"
 kubectl -n kagent port-forward svc/graphd 18080:8080 >/dev/null 2>&1 & PF=$!; trap 'kill $PF' EXIT; sleep 2
-TID=$(curl -s localhost:18080/api/tasks -d "$(python3 -c 'import json,sys,re
+# control API needs HTTP Basic auth (loop-api-auth Secret); empty password => API is open
+AU=$(kubectl -n kagent get secret loop-api-auth -o jsonpath='{.data.user}' 2>/dev/null | base64 -d || true)
+AP=$(kubectl -n kagent get secret loop-api-auth -o jsonpath='{.data.password}' 2>/dev/null | base64 -d || true)
+AUTH=(); [ -n "$AP" ] && AUTH=(-u "$AU:$AP")
+TID=$(curl -s "${AUTH[@]}" localhost:18080/api/tasks -d "$(python3 -c 'import json,sys,re
 b={"goal":sys.argv[1],"brief":sys.argv[2]}
 s=[x for x in re.split(r"[\s,]+", sys.argv[3]) if x]
 if s: b["seed_assets"]=s
 print(json.dumps(b))' "$GOAL" "$BRIEF" "$SEEDS")" | python3 -c 'import json,sys;print(json.load(sys.stdin)["task_id"])')
 echo "task: $TID"
-while :; do s=$(curl -s localhost:18080/api/tasks/$TID/state); echo "$s"; case "$s" in *'"status":"running"'*) sleep 10;; *) break;; esac; done
-curl -s localhost:18080/api/tasks/$TID/report
+while :; do s=$(curl -s "${AUTH[@]}" localhost:18080/api/tasks/$TID/state); echo "$s"; case "$s" in *'"status":"running"'*) sleep 10;; *) break;; esac; done
+curl -s "${AUTH[@]}" localhost:18080/api/tasks/$TID/report

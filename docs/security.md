@@ -111,9 +111,13 @@ version, so the planner cannot wake itself into a runaway loop.
 
 - **kagent A2A auth defaults to `insecure`.** Keep the controller's A2A port (8083) cluster-internal;
   don't expose it.
-- **graphd has no authn/authz of its own** beyond the lease check and the tool token on
-  `/api/leases/*`; the engine API (`/api/tasks/*`, `/api/intents/*`) trusts in-cluster callers. Keep
-  it cluster-internal.
+- **Control API (`/api/tasks/*`, `/api/intents/*`, reports) requires HTTP Basic auth**
+  (`API_USER`/`API_PASSWORD`, the `loop-api-auth` Secret), compared in constant time; the engine
+  sends the same credential. The lease API (`/api/leases/*`) keeps its separate `TOOL_TOKEN`. An
+  empty `API_PASSWORD` disables the check (dev only) and graphd logs a warning. Basic auth sends the
+  credential base64-encoded, not encrypted, so expose the API only over TLS (an Ingress/gateway that
+  terminates TLS); in-cluster the Service stays plain HTTP. `/mcp` (the agent MCP channel) is not
+  Basic-auth'd — its writes are lease-gated — so keep it cluster-internal, as with kagent A2A.
 - **The sandbox is kagent's.** loop depends on the Agent Substrate actually sandboxing workers;
   verify the substrate is healthy on your platform ([deployment.md](deployment.md)).
 

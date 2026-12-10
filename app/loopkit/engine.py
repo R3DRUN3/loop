@@ -38,6 +38,8 @@ class Cfg:
     budget_tokens: int = field(default_factory=lambda: int(os.environ.get("TASK_BUDGET_TOKENS", "600000")))
     reserve_tokens: int = field(default_factory=lambda: int(os.environ.get("RESERVE_TOKENS", "40000")))
     planner_retries: int = field(default_factory=lambda: int(os.environ.get("PLANNER_RETRIES", "2")))
+    api_user: str = field(default_factory=lambda: os.environ.get("API_USER", "loop"))
+    api_password: str = field(default_factory=lambda: os.environ.get("API_PASSWORD", ""))
 
 
 PLANNER_PROMPT = """Task id: {tid}
@@ -63,7 +65,10 @@ class Engine:
 
     # ----------------------------------------------------------- graphd REST
     async def g(self, method: str, path: str, **kw):
-        r = await self.http.request(method, f"{self.cfg.graphd}{path}", timeout=30, **kw)
+        # the control API requires HTTP Basic auth (graphd._api); the kagent A2A calls go through
+        # a2a.send, which doesn't use this, so graphd's creds never leak to the controller.
+        auth = (self.cfg.api_user, self.cfg.api_password) if self.cfg.api_password else None
+        r = await self.http.request(method, f"{self.cfg.graphd}{path}", timeout=30, auth=auth, **kw)
         r.raise_for_status()
         return r.json()
 

@@ -83,6 +83,30 @@ def contract_check():
           f"worker binds only graphd + lease-gated tool servers ({sorted(servers)})")
 
 
+def api_auth_checks():
+    """HTTP Basic auth on the control API: accepts the right creds, refuses the rest, open when unset."""
+    import base64
+
+    from loopkit import graphd
+
+    class R:
+        def __init__(self, h=""):
+            self.headers = {"authorization": h} if h else {}
+
+    def basic(u, pw):
+        return "Basic " + base64.b64encode(f"{u}:{pw}".encode()).decode()
+
+    graphd.API_USER, graphd.API_PASSWORD = "svc", "s3cr3t-pw"
+    check(graphd._api_auth(R(basic("svc", "s3cr3t-pw"))), "basic auth accepts the correct credentials")
+    bad = [R(), R(basic("svc", "wrong")), R(basic("other", "s3cr3t-pw")), R(basic("svc", "")),
+           R("Bearer s3cr3t-pw"), R("Basic !!not-base64"), R("Basic " + base64.b64encode(b"svc").decode())]
+    check(all(not graphd._api_auth(r) for r in bad),
+          "basic auth refuses missing/wrong/malformed credentials")
+    graphd.API_PASSWORD = ""
+    check(graphd._api_auth(R()), "empty API_PASSWORD leaves the control API open (dev)")
+    graphd.API_USER = "loop"
+
+
 def netguard_checks():
     """External-only targets: every tool server refuses private/internal/metadata addresses."""
     from loopkit import netguard, scand
@@ -198,6 +222,7 @@ def run_task(goal, timeout=90, **engine_env):
 
 def main():
     contract_check()
+    api_auth_checks()
     netguard_checks()
     store_unit_checks()
     try:
