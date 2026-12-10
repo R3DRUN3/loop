@@ -54,7 +54,7 @@ with no manual steps.
       -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"fetch_url","arguments":{"url":"https://example.com"}}}'
 
     # 3. full end-to-end through the loop (needs the model, i.e. step 20 done):
-    scripts/run-task.sh "Find reliability and hygiene problems in namespace loopkit-demo"
+    scripts/run-task.sh "Retrieve missing security headers from example.com"
 
 Expected on the demo target: `web` missing limits/probes, `crasher` crash-looping (db.internal:5432),
 `api` clean.
