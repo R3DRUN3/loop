@@ -111,7 +111,7 @@ Three invariants are enforced in graphd, not in prompts:
 | `INTENT_TIMEOUT_S` | `420` | Per-intent worker timeout. Leases are claimed with a TTL of this + 30 s. |
 | `PLANNER_TIMEOUT_S` | `300` | Planner call timeout. |
 | `PLANNER_RETRIES` | `2` | Empty planner turns (no work queued, no verdict) tolerated before wrap-up. |
-| `TASK_BUDGET_TOKENS` | `600000` | Total token budget per task. |
+| `TASK_BUDGET_TOKENS` | `600000` (manifest sets `100000000`) | Total token budget per task. |
 | `RESERVE_TOKENS` | `40000` | Headroom to let the planner wrap up before the budget hits zero. |
 | `GRAPHD_URL`, `KAGENT_URL`, `KAGENT_NAMESPACE`, `PLANNER_AGENT`, `WORKER_AGENT` | cluster defaults | Wiring. |
 

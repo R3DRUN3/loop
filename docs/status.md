@@ -60,7 +60,7 @@ what hasn't, and the known constraints — so nothing in the README over-promise
 - **kagent A2A auth defaults to `insecure`** — keep port 8083 cluster-internal.
 - **No per-engagement scope yet** — internal targets are refused, but any public host is reachable.
   Authorized use only; add a per-task scope before real engagements. See [security.md](security.md).
-- **Token budget** — a task stops at `TASK_BUDGET_TOKENS` (default 600k); large scopes may exhaust it
+- **Token budget** — a task stops at `TASK_BUDGET_TOKENS` (manifest sets 100M); large scopes may exhaust it
   before full coverage.
 
 ## If something's wrong, check this first
