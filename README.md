@@ -19,7 +19,6 @@
 PATH. Then configure secrets:
 
     cp .env.example .env               # fill FOUNDRY_* and leave FLAVOR=k3d
-    export FOUNDRY_API_KEY=...         # in your shell only — never commit it or paste it anywhere
 
 **Bring up a clean cluster and deploy (safe to re-run; step 00 deletes and recreates):**
 
