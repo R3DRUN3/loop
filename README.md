@@ -1,6 +1,10 @@
 # loop
 
-  <img src="media/logo.png" width="400" alt="loop logo">
+<img src="media/logo.png" width="400" alt="loop logo">  
+
+ ![Kubernetes](https://img.shields.io/badge/Kubernetes-%3E%3D1.37-326ce5)
+![kagent](https://img.shields.io/badge/kagent-1.0-000000)
+![Python](https://img.shields.io/badge/python-3.13-3776ab)
 
 **An autonomous, Kubernetes-native AI automation platform.**
 
@@ -16,9 +20,6 @@ loop is built on [kagent](https://kagent.dev) 1.0 and its gVisor **Agent Substra
 agents that touch the outside world run sandboxed, and anything they read back is treated as
 untrusted data — never as instructions.
 
-![Kubernetes](https://img.shields.io/badge/Kubernetes-%3E%3D1.37-326ce5)
-![kagent](https://img.shields.io/badge/kagent-1.0-000000)
-![Python](https://img.shields.io/badge/python-3.13-3776ab)
 
 > **Status:** working proof of concept, verified end-to-end on k3s v1.37 + kagent 1.0.1 (clean
 > from-scratch deploy, both agents Ready, real loop producing evidence-backed findings). See
