@@ -49,18 +49,20 @@ def contract_check():
     sys.path.insert(0, str(ROOT / "app"))
     import asyncio
 
-    from loopkit import graphd
-    served = {t.name for t in asyncio.run(graphd.mcp.list_tools())}
+    from loopkit import fetchd, graphd
+    served = {"graphd": {t.name for t in asyncio.run(graphd.mcp.list_tools())},
+              "fetchd": {t.name for t in asyncio.run(fetchd.mcp.list_tools())}}
     docs = list(yaml.safe_load_all((ROOT / "deploy/30-agents.yaml").read_text()))
     ok = True
     for d in docs:
         if d and d["kind"] == "AgentTemplate":
             for tool in d["spec"]["tools"]:
                 m = tool["mcp"]
-                if m["server"]["name"] == "graphd":
-                    missing = set(m["tools"]) - served
+                srv = m["server"]["name"]
+                if srv in served:
+                    missing = set(m["tools"]) - served[srv]
                     if missing:
-                        print("  missing tools in graphd:", d["metadata"]["name"], missing)
+                        print(f"  missing tools in {srv}:", d["metadata"]["name"], missing)
                         ok = False
     # planner must not hold worker tools and vice versa
     tpl = {d["metadata"]["name"]: {t for tl in d["spec"]["tools"] if tl["mcp"]["server"]["name"] == "graphd"

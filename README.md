@@ -35,27 +35,35 @@ Only the worker changes: edit `deploy/30-agents.yaml` -> `loop-worker` (`systemP
 e.g. a `RemoteMCPServer` for Jira, a repo, a data warehouse. Planner, graphd and engine stay identical.
 Asset kinds are free-form (`kind:key`).
 
-## Worker outbound access (DNS + HTTP/HTTPS)
+## Reaching the web: `fetchd` (how a worker reaches ANY host)
 
-Substrate egress is deny-by-default, which is why a worker with no policy reports NXDOMAIN for *every* name
-(including control hosts). Grant the worker — and only the worker, not the planner — the hosts it may reach via
-`.env` `EGRESS_ORIGINS`: space-separated `scheme://host[:port]`, where a wildcard may replace exactly one leftmost
-DNS label (e.g. `https://*.example.com`). `scripts/30-deploy.sh` turns that list into an `EgressPolicy`
-(`loop-egress`) that the worker `Agent` references through `egressPolicyRefs`.
+Substrate egress is **deny-by-default and per-origin**, and the API server rejects a catch-all (`*`
+and `https://*.com` are refused; a wildcard may replace only the leftmost label). Worse, "a destination
+that redirects to another origin needs its own grant", so CNAME/edge-hosted apps (Heroku, CloudFront…)
+can't be reached by granting their name. That wall applies to connections the **sandboxed actor opens
+itself**. So loopkit does **not** rely on it for general web access.
 
-Two limits worth knowing:
-- **HTTP(S) only.** The egress path is agentgateway, so raw-TCP tooling (nmap port scans, `nc` to arbitrary ports)
-  will not traverse it — only HTTP/HTTPS to allowed origins.
-- **Stock toolset.** The worker uses kagent's default ADK harness image (Alpine): `wget`, `nslookup`, `nc`, `whois`.
+Instead, the worker reaches the web through an MCP tool server, **`fetchd`** (`app/loopkit/fetchd.py`,
+`deploy/25-fetchd.yaml`):
 
-### Adding richer tools (curl / python, future)
+- `fetchd` is a **normal pod**, not a substrate actor, so its own egress is ordinary pod networking —
+  it reaches **any public host**, CNAMEs and all.
+- It's named in the worker's `AgentTemplate`, so the worker→fetchd call is **auto-allowed** (same as
+  `graphd`); no `EgressPolicy` is involved.
+- The worker calls `fetch_url(url)` / `http_request(method, url, …)`; fetchd fetches from outside the
+  sandbox and returns the response as tool **DATA** — which is exactly loopkit's untrusted-output boundary.
 
-To give the worker `curl`/`python3`/etc. you build on the ADK image (`apk add …`) and point a worker-only `Harness`
-at it. The catch, learned the hard way: **the Agent Substrate pulls harness images with go-containerregistry over
-HTTPS from the registry in the ref** — it ignores `k3d image import` and node containerd, and there is no
-insecure-registry option. So the image must live in a **TLS registry the atelet trusts** (a public `ghcr.io` /
-Docker Hub repo works out of the box, referenced by digest). A local/HTTP registry fails with
-`http: server gave HTTP response to HTTPS client`. Not wired into the default deploy.
+So: arbitrary destinations, no egress grants, sandbox intact. Prefer these tools over the worker's own
+shell for anything on the network.
+
+Notes:
+- **SSRF guard.** fetchd refuses private/loopback/link-local/metadata addresses (e.g. `169.254.169.254`)
+  so the untrusted agent can't pivot into the cluster. Set `FETCHD_ALLOW_PRIVATE=1` to reach in-cluster hosts.
+- **Cluster DNS quirk.** On k3d-over-Tailscale, pods can't reach the CoreDNS ClusterIP over UDP/53, so
+  `fetchd` sets `dnsPolicy: None` with public resolvers (`1.1.1.1`, `1.0.0.1`). It only needs external names.
+- **EgressPolicy still exists** (`loop-egress`, from `.env` `EGRESS_ORIGINS`) for cases where the worker's
+  *own* shell must reach a stable host; it's not the path for general web access.
+- **Browser rendering (future).** For JS-heavy SPAs, add a Playwright MCP pod the same way as fetchd.
 
 ## Caveats (read these)
 
@@ -69,7 +77,7 @@ Docker Hub repo works out of the box, referenced by digest). A local/HTTP regist
 5. graphd is a single replica on SQLite. Swap `store.py` for Postgres to scale.
 6. What was actually tested: `tests/e2e.py` (graphd + a fake A2A controller + the real engine: happy path, stall, budget,
    forged lease, duplicate intents, evidence requirement). Nothing was run against a real cluster, kagent or Foundry.
-7. **Worker egress, on a live k3s v1.37 + kagent 1.0.1 cluster:** the `EgressPolicy` (incl. wildcard origin) and the
-   worker `Agent` with `egressPolicyRefs` apply cleanly; the substrate reports the egress grants admitted and the
-   worker reaches Ready. Actual DNS resolution / fetch through `loop-egress` at task time is best confirmed by running
-   `scripts/run-task.sh` with a goal that resolves and fetches an allowed origin.
+7. **Worker web access, on a live k3s v1.37 + kagent 1.0.1 cluster:** `fetchd` deploys, the worker's
+   `RemoteMCPServer` discovers its tools, and `fetch_url` returns HTTP 200 for both `example.com` and a
+   CNAME host (`juice-shop.herokuapp.com`) that the per-origin `EgressPolicy` could never reach. The
+   `EgressPolicy` path (admission, wildcard origin) also validates, but is not the route for general web.

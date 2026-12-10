@@ -4,8 +4,9 @@ set -euo pipefail; cd "$(dirname "$0")/.."; set -a; . ./.env; set +a
 docker build -t loopkit:dev .
 k3d image import loopkit:dev -c "$CLUSTER"
 
-kubectl apply -f deploy/20-graphd.yaml
+kubectl apply -f deploy/20-graphd.yaml -f deploy/25-fetchd.yaml
 kubectl -n kagent rollout status deploy/graphd --timeout=120s
+kubectl -n kagent rollout status deploy/fetchd --timeout=120s
 
 # Worker-only egress (DNS + HTTP/HTTPS), generated from $EGRESS_ORIGINS. Substrate egress is
 # deny-by-default: with no origins, no policy is created and the worker has no outbound DNS.
