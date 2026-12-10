@@ -20,7 +20,7 @@ export FOUNDRY_API_KEY=...       # shell only; never commit
 scripts/00-cluster.sh            # k3d: delete+recreate on k3s >= 1.37, mount tmpfs for the substrate
 scripts/10-kagent.sh             # install kagent + Agent Substrate (retries the install's Postgres race)
 scripts/20-model.sh             # apply ModelConfig + API-key Secret (needs $FOUNDRY_API_KEY)
-scripts/30-deploy.sh [flavor]    # build/ship images, deploy loop + demo target
+scripts/30-deploy.sh [flavor]    # build/ship images, deploy loop
 scripts/run-task.sh "<goal>"     # start a task, poll, print the report
 ```
 
@@ -54,7 +54,7 @@ patches:
 | `cloud` | `docker push $IMAGE_REGISTRY` | EKS / AKS / GKE / upstream |
 | `openshift` | `docker push $IMAGE_REGISTRY` | installs SCCs so `scand` may use `NET_RAW`/`NET_ADMIN` |
 
-What `30-deploy.sh` parameterizes via `envsubst`: `$loop_IMAGE`, `$SCAND_IMAGE`, `$RECON_IMAGE`,
+What `30-deploy.sh` parameterizes via `envsubst`: `$LOOPKIT_IMAGE`, `$SCAND_IMAGE`, `$RECON_IMAGE`,
 `imagePullPolicy`, and the service accounts. Overlays in `deploy/flavors/` (`k3d-dns-patch.yaml`,
 `openshift-rbac.yaml`) are applied only for their flavor.
 
@@ -80,6 +80,10 @@ IMAGE_REGISTRY=ghcr.io/you scripts/30-deploy.sh cloud     # or: openshift / kind
 - **OpenShift:** the shipped SCCs cover loop's pods; the substrate components may need their own.
 - **Restricted egress:** fetchd/scand/reconsd reach the internet via normal pod egress. If your
   cluster blocks pod egress or DNS, grant it to those pods — they're the only web-facing ones.
+- **NetworkPolicy:** `28-tool-egress.yaml` limits the tool pods to graphd, cluster DNS (kube-system
+  `k8s-app: kube-dns`, or `openshift-dns`) and public IPv4. If your CNI doesn't enforce
+  NetworkPolicy, only the app-level guard applies. A node-local DNS cache on `169.254.x` (e.g. GKE
+  NodeLocal DNSCache) is blocked by it: add an egress rule for its address.
 
 ## Operating notes
 

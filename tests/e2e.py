@@ -75,12 +75,68 @@ def contract_check():
     unleased = [f"{srv}.{t.name}" for srv, mod in (("fetchd", fetchd), ("scand", scand), ("reconsd", reconsd))
                 for t in asyncio.run(mod.mcp.list_tools()) if "lease" not in t.input_schema.get("required", [])]
     check(not unleased, f"every fetchd/scand/reconsd tool requires a lease ({unleased or 'ok'})")
+    # loop is an external scanner: the worker binds only graphd and lease-gated tool servers (no
+    # kagent-tool-server / k8s tools that would read the cluster loop itself runs in)
+    worker = next(d for d in docs if d and d["kind"] == "AgentTemplate" and d["metadata"]["name"] == "loop-worker")
+    servers = {tl["mcp"]["server"]["name"] for tl in worker["spec"]["tools"]}
+    check(servers <= {"graphd", "fetchd", "scand", "reconsd"},
+          f"worker binds only graphd + lease-gated tool servers ({sorted(servers)})")
+
+
+def netguard_checks():
+    """External-only targets: every tool server refuses private/internal/metadata addresses."""
+    from loopkit import netguard, scand
+
+    def refused(fn, *a):
+        try:
+            fn(*a)
+            return False
+        except (PermissionError, ValueError):
+            return True
+
+    os.environ.pop("LOOP_ALLOW_PRIVATE", None)
+    os.environ.pop("FETCHD_ALLOW_PRIVATE", None)
+    bad = ["10.0.0.5", "127.0.0.1", "169.254.169.254", "http://169.254.169.254/latest/meta-data",
+           "100.64.1.1", "172.20.0.1:8080", "[::1]:80", "::ffff:127.0.0.1", "fd00::1", "0.0.0.0/0",
+           "203.0.113.0/16", "localhost", "http://localhost:8080/x", "10.0.0.1-50", "2130706433",
+           "kubernetes.default/24", "graphd", "kubernetes.default.svc.cluster.local", "db.corp.internal",
+           "printer.local"]
+    leaked = [t for t in bad if not refused(netguard.check_target, t)]
+    check(not leaked, f"netguard refuses private/loopback/metadata/CGNAT/ranges ({leaked or 'ok'})")
+    good = ["8.8.8.8", "1.1.1.0/28", "https://8.8.8.8/dns-query", "[2606:4700:4700::1111]:443",
+            "unresolvable-host.invalid"]
+    blocked = [t for t in good if refused(netguard.check_target, t)]
+    check(not blocked, f"netguard allows public IPs/CIDRs and lenient unresolved names ({blocked or 'ok'})")
+    check(refused(netguard.check_target, "unresolvable-host.invalid", True),
+          "fetchd-style strict resolution refuses a name that doesn't resolve")
+    from loopkit import fetchd
+    check(refused(fetchd._guard_host, "http://127.0.0.1:18083/page") and refused(fetchd._guard_host, "file:///etc/passwd"),
+          "fetchd refuses loopback and non-http URLs (each redirect hop goes through the same guard)")
+
+    def nmap_refused(args):
+        try:
+            for t in scand._nmap_targets(args.split()):
+                scand._check_target(t)
+            return False
+        except (PermissionError, ValueError):
+            return True
+    leaks = [a for a in ("-sV -p 80 10.0.0.1", "-Pn 127.0.0.1", "-iL /etc/hosts", "-iR 100", "-oN /tmp/x 8.8.8.8",
+                         "--excludef /x 8.8.8.8", "--proxies http://1.2.3.4:8080 8.8.8.8", "-b ftp 8.8.8.8",
+                         "-sI 10.0.0.9 8.8.8.8", "--dns-servers 10.43.0.10 8.8.8.8", "--script /tmp/x.nse 8.8.8.8",
+                         "-sV -- 192.168.1.1", "--top-p 10 8.8.8.8") if not nmap_refused(a)]
+    check(not leaks, f"run_nmap refuses internal targets, file I/O and off-target options ({leaks or 'ok'})")
+    ok = [a for a in ("-sV -p 80,443 8.8.8.8", "-Pn -sS -p- --min-rate 500 8.8.8.8", "-p80 -T4 8.8.8.8",
+                      "--data 41 --exclude 8.8.8.9 8.8.8.0/29", "--script=http-title,ssl-cert --top-ports 100 8.8.8.8",
+                      "-sC --script-args http.useragent=x 1.1.1.1") if nmap_refused(a)]
+    check(not ok, f"run_nmap accepts normal scans of public targets ({ok or 'ok'})")
+    check(scand._nmap_targets("-p 80 --top-ports 10 -e eth0 8.8.8.8 1.1.1.1".split()) == ["8.8.8.8", "1.1.1.1"],
+          "run_nmap finds the positional targets, not option values")
 
 
 def store_unit_checks():
     """In-process checks of lease expiry and evidence grounding (no servers)."""
     from loopkit.store import Store
-    s = Store(":memory:", evidence_mode="flag")
+    s = Store(":memory:", evidence_mode="flag")  # flag: exercise the labelling path
     tid = s.create_task("unit")["task_id"]
     s.add_intent(tid, "a", "x")
     s.add_intent(tid, "b", "x")
@@ -142,13 +198,14 @@ def run_task(goal, timeout=90, **engine_env):
 
 def main():
     contract_check()
+    netguard_checks()
     store_unit_checks()
     try:
         spawn(["-m", "loopkit.graphd"], {"PORT": str(G_PORT), "DB_PATH": ":memory:", "EVIDENCE_MODE": "strict",
                                          "TOOL_TOKEN": TOOL_TOKEN}, "graphd")
         wait_http(f"{GRAPHD}/healthz")
         spawn(["-m", "loopkit.fetchd"], {"PORT": str(F_PORT), "GRAPHD_URL": GRAPHD, "TOOL_TOKEN": TOOL_TOKEN,
-                                         "FETCHD_ALLOW_PRIVATE": "1"}, "fetchd")
+                                         "LOOP_ALLOW_PRIVATE": "1"}, "fetchd")
         wait_http(f"http://127.0.0.1:{F_PORT}/healthz")
         spawn([str(ROOT / "tests/fake_kagent.py"), str(K_PORT)],
               {"GRAPHD_URL": GRAPHD, "FETCHD_URL": f"http://127.0.0.1:{F_PORT}"}, "fake")

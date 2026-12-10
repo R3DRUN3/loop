@@ -13,10 +13,10 @@ what hasn't, and the known constraints — so nothing in the README over-promise
 - **From-scratch scripted deploy** — on a live **k3s v1.37.3 + kagent 1.0.1** cluster, `00`→`10`→`20`
   →`30` brings up a clean cluster with both agents reaching `Ready` and no manual steps (with the
   `/var/lib/ate` tmpfs fix in `00-cluster.sh`).
-- **Real loop end-to-end** — a `run-task.sh` run against `loop-demo` had the planner dispatch
-  intents and workers return evidence-backed findings via the Foundry DeepSeek model (crasher
-  CrashLoopBackOff root-caused to its `exit 1` command, missing probes/limits, BestEffort QoS,
-  default-SA token automount, no NetworkPolicy/quota, …).
+- **Real loop end-to-end (earlier design)** — a `run-task.sh` run had the planner dispatch intents
+  and workers return evidence-backed findings via the Foundry DeepSeek model. That run used the old
+  Kubernetes-hygiene demo and the k8s tools, both since removed (loop is external-only now). A full
+  run of the external-only version has **not** been done yet.
 - **Worker web access** — `fetchd` deploys, the worker's `RemoteMCPServer` discovers its tools, and
   `fetch_url` returns HTTP 200 for both `example.com` and a CNAME host (`juice-shop.herokuapp.com`)
   that the per-origin `EgressPolicy` could never reach. `http_request` is curl-grade (any verb,
@@ -44,8 +44,11 @@ what hasn't, and the known constraints — so nothing in the README over-promise
 - **Lease-gated tools and evidence grounding are tested offline only.** They haven't been run on the
   live cluster yet. Watch whether the model passes `lease` to every tool and quotes verbatim
   enough for `strict` mode.
-- **Kubernetes-tool evidence is never grounded.** `kagent-tool-server` isn't lease-gated, so its
-  output isn't recorded; such findings are labelled `ungrounded` (`flag` mode) or rejected (`strict`).
+- **External-only targets.** netguard is covered offline (private/metadata/CGNAT addresses, CIDR
+  overlap, internal names, `run_nmap` option parsing). The `loop-tools-egress` NetworkPolicy depends
+  on the CNI enforcing it; check with a tool pod that private addresses are unreachable.
+- **Evidence defaults to `strict`.** Now that every worker tool is lease-gated this should hold, but
+  it hasn't yet been watched on a live run: a model that paraphrases quotes will see findings rejected.
 - **Overrunning actors aren't cancelled remotely.** After the lease dies they can't write or use
   tools, but their A2A turn runs until kagent ends it.
 
@@ -55,8 +58,8 @@ what hasn't, and the known constraints — so nothing in the README over-promise
   for k3d; replicate for other local flavors. See [deployment.md](deployment.md).
 - **graphd** is a single SQLite replica (one writer); swap `store.py` for Postgres to scale.
 - **kagent A2A auth defaults to `insecure`** — keep port 8083 cluster-internal.
-- **Active scanners ship without an allowlist** — authorized use only; promote `SCAND_ALLOW` /
-  `RECON_ALLOW` into a shared scope before real engagements. See [security.md](security.md).
+- **No per-engagement scope yet** — internal targets are refused, but any public host is reachable.
+  Authorized use only; add a per-task scope before real engagements. See [security.md](security.md).
 - **Token budget** — a task stops at `TASK_BUDGET_TOKENS` (default 600k); large scopes may exhaust it
   before full coverage.
 

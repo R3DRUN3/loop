@@ -13,19 +13,17 @@ That both removes the egress pain and keeps loopkit's "tool output is untrusted"
 
 Safety
 ------
-fetchd is reachable only by the (untrusted) agent, so it refuses to fetch private,
-loopback, link-local or cloud-metadata addresses by default (SSRF into the cluster /
-169.254.169.254). Set FETCHD_ALLOW_PRIVATE=1 to disable that guard. Redirects are followed
-manually, re-checking each hop's host against the same guard, so a 302 to an internal IP is
-refused too. A pre-connect DNS check cannot fully close a TOCTOU rebind; good enough for a
-lab, not a hostile multi-tenant.
+fetchd is driven by the (untrusted) agent, so every URL goes through netguard: private, loopback,
+link-local and cloud-metadata addresses are refused (no SSRF into the cluster or
+169.254.169.254). Redirects are followed manually,
+re-checking each hop against the same guard, so a 302 to an internal IP is refused too. A
+pre-connect DNS check can't fully close a rebind race; the tool-egress NetworkPolicy
+(deploy/28-tool-egress.yaml) is the backstop for that.
 """
 from __future__ import annotations
 
 import base64
-import ipaddress
 import os
-import socket
 import time
 from urllib.parse import urljoin
 
@@ -36,11 +34,11 @@ from mcp.server.transport_security import TransportSecuritySettings
 from starlette.requests import Request
 from starlette.responses import PlainTextResponse
 
+from . import netguard
 from .toolgate import leased
 
 HARD_MAX_BYTES = 5_000_000
 TIMEOUT_S = float(os.environ.get("FETCHD_TIMEOUT_S", "30"))
-ALLOW_PRIVATE = os.environ.get("FETCHD_ALLOW_PRIVATE", "") == "1"
 UA = os.environ.get("FETCHD_USER_AGENT", "loopkit-fetchd/1.0")
 
 mcp = MCPServer("fetchd", instructions="Fetch web URLs on behalf of a sandboxed worker.")
@@ -54,21 +52,9 @@ def _guard_host(url: str) -> None:
         raise ValueError(f"invalid url: {e}")
     if parsed.scheme not in ("http", "https"):
         raise ValueError("only http/https are allowed")
-    host = parsed.host
-    if not host:
+    if not parsed.host:
         raise ValueError("url has no host")
-    if ALLOW_PRIVATE:
-        return
-    try:
-        infos = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == "https" else 80))
-    except socket.gaierror as e:
-        raise ValueError(f"dns resolution failed: {e}")
-    for *_, sockaddr in infos:
-        ip = ipaddress.ip_address(sockaddr[0])
-        if (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved
-                or ip.is_multicast or ip.is_unspecified):
-            raise PermissionError(
-                f"refusing to fetch {host} -> {ip} (non-public; set FETCHD_ALLOW_PRIVATE=1 to allow)")
+    netguard.check_target(url, require_resolution=True)
 
 
 def _is_text(ctype: str) -> bool:

@@ -1,8 +1,8 @@
 # Extending loop
 
-loop is a loop, not a single-purpose scanner. The planner, shared memory (`graphd`) and engine
-are domain-neutral. To point it at a new problem you change the **worker** — and, if the new domain
-needs new capabilities, add a tool server.
+The shipped worker is an external security scanner, but the planner, shared memory (`graphd`) and
+engine are domain-neutral. To point loop at a new problem you change the **worker**, and, if the
+new domain needs new capabilities, add a tool server.
 
 ## Retarget to a new domain
 
@@ -29,11 +29,13 @@ Use `fetchd` as the template (smallest example). Four steps:
 1. **MCP server** — `app/loopkit/<name>.py`. Define `mcp = MCPServer("<name>", …)`, decorate functions
    with `@mcp.tool()`, add a `/healthz` route, and serve with `mcp.streamable_http_app(...)` (copy
    `build_app()`/`main()` from `fetchd.py`). Validate inputs; return output as data; cap sizes and
-   set timeouts. If it shells out, execute via argv — never a shell string.
+   set timeouts. If it shells out, execute via argv — never a shell string. If it touches the
+   network, pass every target through `netguard.check_target` and wrap tools with `@leased`.
 2. **Image** (only if it needs extra binaries) — a Dockerfile like `deploy/scand.Dockerfile` or
    `deploy/recon.Dockerfile`. Otherwise reuse `loop:dev` and just set the `command`.
 3. **Manifest** — `deploy/NN-<name>.yaml` with a Deployment + Service + `RemoteMCPServer` (copy
-   `25-fetchd.yaml`). Add `NET_RAW`/`NET_ADMIN` only if it needs raw sockets. Parameterize the image
+   `25-fetchd.yaml`), including the `loop-role: tool` pod label so `28-tool-egress.yaml` applies.
+   Add `NET_RAW`/`NET_ADMIN` only if it needs raw sockets. Parameterize the image
    with `${…}` for `envsubst`.
 4. **Wire it in** — add the server + tool names to `loop-worker` in `30-agents.yaml`; add the build +
    `envsubst` + rollout in `scripts/30-deploy.sh`; add the server to the `served` map in
@@ -63,4 +65,4 @@ against Postgres; the MCP/REST surface stays the same.
 no cluster, no LLM. It covers the happy path, stalls, budget, forged leases, duplicate intents, the
 evidence requirement, lease expiry, evidence grounding, task seeding, planner-retry recovery from an
 empty turn, and the tool-binding contract (including that every fetchd/scand/reconsd tool requires a
-lease). Keep it green.
+lease, that the worker binds no non-gated server, and the external-only target rules). Keep it green.

@@ -1,7 +1,7 @@
 # fetchd: HTTP-fetch MCP server. A normal pod (NOT a substrate actor), so its own egress is
 # ordinary pod networking -> it can reach any public host. The worker calls it as an MCP tool
 # (auto-allowed, like graphd), so the worker reaches the web without any EgressPolicy grant.
-# See app/loopkit/fetchd.py. Set FETCHD_ALLOW_PRIVATE=1 only if you must fetch in-cluster hosts.
+# See app/loopkit/fetchd.py. Targets are external only (netguard + 28-tool-egress.yaml).
 apiVersion: apps/v1
 kind: Deployment
 metadata: {name: fetchd, namespace: kagent}
@@ -9,7 +9,7 @@ spec:
   replicas: 1
   selector: {matchLabels: {app: fetchd}}
   template:
-    metadata: {labels: {app: fetchd}}
+    metadata: {labels: {app: fetchd, loop-role: tool}}   # loop-role: tool -> 28-tool-egress.yaml
     spec:
       # Uses normal cluster DNS. (Local k3d-on-Tailscale can't reach the CoreDNS ClusterIP over
       # UDP/53; scripts/30-deploy.sh patches in public resolvers for FLAVOR=k3d only.)

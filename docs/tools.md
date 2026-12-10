@@ -4,6 +4,23 @@ The worker is a sandboxed gVisor actor. Its *own* egress is deliberately constra
 loop gives it real reach — the web, the network, scanners — without breaking the sandbox is the
 **out-of-sandbox MCP tool server** pattern.
 
+## External targets only
+
+loop is an external scanner. Its tool pods run inside the cluster loop is deployed in, so every
+tool refuses private, loopback, link-local/cloud-metadata (`169.254.169.254`), CGNAT and reserved
+addresses: by hostname (resolved first), IP, CIDR or URL. Two layers enforce it:
+
+- **`netguard`** (`app/loopkit/netguard.py`) checks every target before a tool runs, including the
+  positional targets inside a raw `run_nmap` argument string. Refusals tell the agent why, so it
+  records the fact and moves on.
+- **`deploy/28-tool-egress.yaml`**, a NetworkPolicy on the tool pods (`loop-role: tool`): egress only
+  to graphd, cluster DNS and public IPv4. It catches what a pre-flight check can't: DNS rebinding,
+  redirects followed inside nuclei/katana, links a crawler finds, NSE scripts. It needs a CNI that
+  enforces NetworkPolicy (k3s/k3d do); without one, netguard is the only layer.
+
+There is deliberately no allowlist for internal targets: loop assesses external, authorized
+services only. `LOOP_ALLOW_PRIVATE=1` turns the check off, for the offline tests only.
+
 ## The egress wall (why the sandbox alone isn't enough)
 
 kagent substrate egress is **deny-by-default and per-origin**. An `EgressPolicy` grant lists
@@ -48,10 +65,9 @@ auditable), `set_cookie` (one entry per cookie), `body` (or `body_base64` for bi
 `truncated`, `binary`, `elapsed_ms`, and the `redirects` hop chain.
 
 Notes:
-- **SSRF guard.** Refuses private/loopback/link-local/metadata addresses (e.g. `169.254.169.254`) so
-  the untrusted agent can't pivot into the cluster. Redirects are followed **manually**, re-checking
-  each hop's host against the same guard, so a 302 to an internal IP is refused too. Set
-  `FETCHD_ALLOW_PRIVATE=1` to allow in-cluster hosts intentionally.
+- **External only.** Every URL goes through netguard (see above). Redirects are followed
+  **manually**, re-checking each hop against the same guard, so a 302 to an internal IP is refused
+  too. (`FETCHD_ALLOW_PRIVATE=1` still works as an alias of `LOOP_ALLOW_PRIVATE=1`.)
 - Caps response size (`max_bytes`, hard ceiling 5 MB).
 - Not curl-complete: no client certs, proxies, HTTP/2 prior-knowledge or raw request lines. If you
   need those, add a curl-subprocess tool (see the fetchd pattern) rather than widening this one.
@@ -62,6 +78,10 @@ Notes:
 
 - `port_scan(target, ports, scan_type)` — `scan_type` ∈ connect | syn | udp | ping | version.
 - `run_nmap(args)` — raw nmap arg string, tokenized with `shlex` and executed via argv (no shell).
+  Its targets are found and checked like any other; options that touch pod files (`-iL`, `-oN`/`-oX`/…,
+  `--datadir`, …) or send traffic elsewhere (`-iR`, `-b`, `--proxies`) are refused, `--script` takes
+  script names/categories only, and abbreviated long options must be spelled out. Targets are
+  hostnames, IPs or CIDRs (no `10.0.0.1-50` ranges).
 
 ## reconsd — ProjectDiscovery recon
 
@@ -109,14 +129,16 @@ pattern above is.
 ## Adding your own tool server
 
 Copy `fetchd` as a template: a small MCP server (`app/loopkit/<name>.py`) whose tools take
-`lease: str` first and are wrapped with `@leased` (from `toolgate`), a manifest with a
-Deployment + Service + `RemoteMCPServer` and the `GRAPHD_URL`/`TOOL_TOKEN` env, then add the server + its tool names to the worker in
+`lease: str` first and are wrapped with `@leased` (from `toolgate`) and that pass every target through
+`netguard.check_target`, a manifest with a Deployment + Service + `RemoteMCPServer`, the
+`loop-role: tool` pod label (so the egress policy applies) and the `GRAPHD_URL`/`TOOL_TOKEN` env,
+then add the server + its tool names to the worker in
 `deploy/30-agents.yaml` and wire the build into `scripts/30-deploy.sh`. See
 [extending.md](extending.md).
 
 ## Scope & authorization
 
-scand and reconsd are active tools. There is **no target allowlist** by default (intentional for
-testing) — `scand` has a `SCAND_ALLOW` hook and `reconsd` a `RECON_ALLOW` hook. Use them only
-against infrastructure you're authorized to assess, and promote the allowlists into a shared scope
-before any real engagement. See [security.md](security.md).
+scand and reconsd are active tools. The external-only rule keeps them off loop's own
+infrastructure, but it is not an engagement scope: any public host is reachable. Use them only
+against infrastructure you're authorized to assess. A per-task scope (authorized hosts/CIDRs
+enforced by every tool) is the next step before real engagements. See [security.md](security.md).

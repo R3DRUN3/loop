@@ -2,7 +2,7 @@
 # (not a substrate actor), so it has full pod networking and can probe/scan any reachable host.
 # The worker calls it as an MCP tool (auto-allowed, like graphd/fetchd/scand) -- no EgressPolicy.
 # No raw sockets needed (all tools are userland HTTP/DNS), so no extra capabilities. See
-# app/loopkit/reconsd.py. NOTE: no target allowlist yet (testing); scope with RECON_ALLOW first.
+# app/loopkit/reconsd.py. Targets are external only (netguard + 28-tool-egress.yaml).
 apiVersion: apps/v1
 kind: Deployment
 metadata: {name: reconsd, namespace: kagent}
@@ -10,7 +10,7 @@ spec:
   replicas: 1
   selector: {matchLabels: {app: reconsd}}
   template:
-    metadata: {labels: {app: reconsd}}
+    metadata: {labels: {app: reconsd, loop-role: tool}}   # loop-role: tool -> 28-tool-egress.yaml
     spec:
       # Normal cluster DNS. (k3d-on-Tailscale patch applied by scripts/30-deploy.sh for FLAVOR=k3d.)
       serviceAccountName: ${RECON_SERVICE_ACCOUNT}

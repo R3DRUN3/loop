@@ -32,24 +32,25 @@ untrusted data — never as instructions.
 - **Kubernetes-native.** Everything is a manifest. Agents, memory, tools and the engine are pods and
   CRDs; scaling workers is one env var; the whole system installs with four scripts.
 - **Domain-agnostic.** The planner, shared memory and engine never change. To retarget loop at a
-  new problem you swap only the **worker's tools and prompt**. The same loop does Kubernetes
-  reliability audits, authorized security assessments, web recon, or any "investigate a space and
+  new problem you swap only the **worker's tools and prompt**. The shipped worker does authorized
+  external security assessment and web recon; the same loop fits any "investigate a space and
   report what matters" task.
 - **Model-agnostic.** The LLM is a kagent `ModelConfig`. Point it at Azure AI Foundry, OpenAI,
   Anthropic, or a local model without touching code.
 - **Safe by construction.** Least-privilege planner/worker split, lease-guarded writes,
-  evidence-required findings, and gVisor-sandboxed workers. See [docs/security.md](docs/security.md).
+  evidence-required findings, gVisor-sandboxed workers, and tools that only reach **external**
+  targets (never the cluster loop runs in). See [docs/security.md](docs/security.md).
 
 ## What a run looks like
 
 ```
-$ scripts/run-task.sh "Find reliability and hygiene problems in namespace payments"
+$ scripts/run-task.sh "Assess the web application at https://app.example.com (authorized)"
 
-planner → dispatches intents:  enumerate workloads · check probes/limits · root-cause crashes …
-workers → run (in parallel, sandboxed): kubectl reads, web fetches, scans …
+planner → dispatches intents:  fingerprint hosts · test auth on /login · probe exposed APIs …
+workers → run (in parallel, sandboxed): subdomain enum, web fetches, port scans, nuclei …
 graph   → facts + findings accumulate, each with verbatim evidence
 engine  → budget tracked; planner judges the goal; loop stops
-report  → coverage ledger + findings, e.g. "crasher CrashLoopBackOff: exit 1 in command …"
+report  → coverage ledger + findings, each quoting the tool output that proves it
 ```
 
 ## Architecture at a glance
@@ -61,8 +62,8 @@ flowchart LR
     P -- add_intent --> G[(graphd<br/>shared graph)]
     E -- claim + lease --> W[worker agents<br/>gVisor sandbox]
     W -- facts / findings --> G
-    W -- MCP --> T[tool servers<br/>fetchd · scand · reconsd · k8s]
-    T -- any host / cluster --> X((targets))
+    W -- MCP --> T[tool servers<br/>fetchd · scand · reconsd]
+    T -- public hosts only --> X((external targets))
     G -- overview / coverage --> P
     E -- budget / termination --> U
 ```
@@ -72,8 +73,9 @@ flowchart LR
 - **`loop-engine`** — event-driven orchestrator: debounce, claim intents to workers with leases,
   token budget, termination.
 - **planner / worker** — kagent agents with disjoint, least-privilege toolsets.
-- **tool servers** — normal pods exposing MCP tools (web fetch, nmap, ProjectDiscovery recon, k8s)
-  that run *outside* the sandbox so workers can reach any host while staying contained.
+- **tool servers** — normal pods exposing MCP tools (web fetch, nmap, ProjectDiscovery recon)
+  that run *outside* the sandbox so workers can reach any public host while staying contained.
+  Private, in-cluster and cloud-metadata addresses are refused (`netguard` + a NetworkPolicy).
 
 Full details in [docs/architecture.md](docs/architecture.md).
 
@@ -91,7 +93,7 @@ scripts/10-kagent.sh             # install kagent + Agent Substrate
 scripts/20-model.sh              # ModelConfig + API-key Secret
 scripts/30-deploy.sh             # build images, load, deploy loop (= 30-deploy.sh k3d)
 
-scripts/run-task.sh "do a security scan against <target>"
+scripts/run-task.sh "do a security scan against <external target you are authorized to test>"
 ```
 
 A clean rebuild is just those four scripts in order — verified from scratch with no manual steps.
@@ -122,13 +124,11 @@ Bring your own cluster (k8s >= 1.37 with kagent installed), then run `20`/`30` a
 
 loop is a loop, not a single-purpose tool. Some things it already does or is built to do:
 
-- **Kubernetes reliability & hygiene** — audit namespaces for crash loops, missing probes/limits,
-  QoS, RBAC and PodSecurity gaps (the bundled demo target).
-- **Authorized security assessment** — nmap scanning (`scand`) and ProjectDiscovery recon
+- **Authorized external security assessment** — nmap scanning (`scand`) and ProjectDiscovery recon
   (`reconsd`: subfinder, httpx, katana, nuclei) through sandbox-external tool pods. See
   [docs/tools.md](docs/tools.md) and the scope/authorization rules in
   [docs/security.md](docs/security.md).
-- **Web investigation** — reach and analyze any host via `fetchd`, with an SSRF guard.
+- **Web investigation** — reach and analyze any public host via `fetchd`.
 - **Your domain** — point the worker at a Jira, a repo, a data warehouse, a ticketing system: add a
   `RemoteMCPServer`, edit the worker prompt, done. See [docs/extending.md](docs/extending.md).
 
@@ -147,7 +147,7 @@ loop is a loop, not a single-purpose tool. Some things it already does or is bui
 
 ```
 app/loopkit/     graphd, engine, agents' MCP tool servers (fetchd/scand/reconsd), store, a2a client
-deploy/          numbered manifests (10 model → 50 demo target) + flavors/ overlays
+deploy/          numbered manifests (10 model → 40 engine) + flavors/ overlays
 scripts/         00-cluster · 10-kagent · 20-model · 30-deploy · run-task
 tests/           e2e.py (graph + engine against a fake kagent), fake_kagent.py
 docs/            architecture and technical docs

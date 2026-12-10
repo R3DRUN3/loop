@@ -12,8 +12,8 @@ flows through one shared graph. An event-driven engine ties them together and kn
 | `loop-engine` | Deployment | Orchestrator: wakes the planner, claims intents to workers, tracks budget, decides termination. |
 | `loop-planner` | kagent `AgentTemplate` + `Agent` | Reads the graph, dispatches intents, judges the goal. **No** tools that touch the world. |
 | `loop-worker` | kagent `AgentTemplate` + `Agent` | Executes exactly one intent, writes results back. Holds the domain tools. Runs as a gVisor actor. |
-| `fetchd` / `scand` / `reconsd` | Deployments + Services + `RemoteMCPServer` | MCP tool servers running **outside** the sandbox (see [tools.md](tools.md)). |
-| `50-demo-target` | Deployment set | A namespace with deliberate problems to exercise the loop. |
+| `fetchd` / `scand` / `reconsd` | Deployments + Services + `RemoteMCPServer` | MCP tool servers running **outside** the sandbox (see [tools.md](tools.md)). External targets only. |
+| `28-tool-egress` | NetworkPolicy | Denies the tool pods egress to private ranges (the network half of the external-only rule). |
 
 The LLM is a kagent `ModelConfig` (`deploy/10-model.yaml`), referenced by both agent templates — so
 the model is swappable without code changes.
@@ -50,7 +50,8 @@ Backing tables: `tasks`, `assets`, `task_assets`, `nodes`, `edges`, `anchors`, `
 **Worker MCP tools** (write-through-a-lease + domain tools): `get_intent`, `add_asset`, `add_fact`,
 `add_finding`, `search_facts`, `complete_intent` — plus `fetch_url`/`http_request` (fetchd),
 `port_scan`/`run_nmap` (scand), `subfinder_enum`/`httpx_probe`/`katana_crawl`/`nuclei_scan`
-(reconsd), and read-only Kubernetes tools (`k8s_get_resources`, `k8s_get_pod_logs`).
+(reconsd). Every one of these is lease-gated and records its output, and none reaches the cluster
+loop runs in: loop is an external scanner (see [security.md](security.md#external-targets-only)).
 
 **Engine REST API** (served by graphd): `POST /api/tasks`, `GET …/state`, `POST …/claim`,
 `POST …/requeue`, `POST …/usage`, `POST …/status`, `GET …/report`, `GET …/graph`,
@@ -114,9 +115,9 @@ Three invariants are enforced in graphd, not in prompts:
 | `RESERVE_TOKENS` | `40000` | Headroom to let the planner wrap up before the budget hits zero. |
 | `GRAPHD_URL`, `KAGENT_URL`, `KAGENT_NAMESPACE`, `PLANNER_AGENT`, `WORKER_AGENT` | cluster defaults | Wiring. |
 
-**graphd** env: `EVIDENCE_MODE` (`flag` or `strict`, default `flag`), `LEASE_TTL_S` (default lease
+**graphd** env: `EVIDENCE_MODE` (`strict` or `flag`, default `strict`), `LEASE_TTL_S` (default lease
 lifetime when the claimer gives none, `480`), `TOOL_TOKEN` (tool-server API secret), `DB_PATH`.
-**Tool servers** env: `GRAPHD_URL` (optional; defaults to the injected `GRAPHD_SERVICE_HOST`, so no DNS needed), `TOOL_TOKEN`, `LEASE_GATE=0` to run standalone without graphd.
+**Tool servers** env: `GRAPHD_URL` (optional; defaults to the injected `GRAPHD_SERVICE_HOST`, so no DNS needed), `TOOL_TOKEN`, `LEASE_GATE=0` to run standalone without graphd, `LOOP_ALLOW_PRIVATE=1` (turn the external-only check off; offline tests only).
 
 ## ARTEX → Kubernetes mapping
 

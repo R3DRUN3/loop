@@ -25,7 +25,7 @@ from starlette.responses import JSONResponse, PlainTextResponse
 from .store import Store
 
 STORE = Store(os.environ.get("DB_PATH", ":memory:"),
-              evidence_mode=os.environ.get("EVIDENCE_MODE", "flag"),
+              evidence_mode=os.environ.get("EVIDENCE_MODE", "strict"),
               lease_ttl_s=float(os.environ.get("LEASE_TTL_S", "480")))
 # Shared secret for the tool-server API (/api/leases/*). Agents never get it, so a worker cannot
 # forge "tool output" to ground fabricated evidence. Empty = open (local dev only).

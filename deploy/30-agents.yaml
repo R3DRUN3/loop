@@ -55,11 +55,14 @@ spec:
              (default) so you SEE a 301/302 and its Location instead of chasing it. Both return the
              FULL response headers (audit CSP/HSTS/X-Frame-Options/etc. from `headers`), set_cookie,
              the redirect chain and timing; binary bodies arrive as body_base64. Network ports:
-             port_scan/run_nmap. Kubernetes: the read-only k8s tools.
+             port_scan/run_nmap.
          These tool servers run outside your sandbox, so prefer them over your own shell for all
          network access (your shell only reaches allow-listed egress hosts). Only test authorized
          targets. Every fetch/scan/recon tool takes `lease`: pass your lease exactly. It is checked
          before the tool runs and the output is recorded under it.
+         Targets are EXTERNAL only: the tools refuse private, internal and cloud-metadata addresses
+         (localhost, 10.x, 172.16-31.x, 192.168.x, 169.254.169.254, cluster services). If a tool refuses a target as non-public, record that
+         as a fact and move on -- never try to reach it another way (redirects, other tools, DNS).
       3. Report entities with add_asset, atomic observations with add_fact, and real issues with
          add_finding. A finding MUST include evidence: short quotes (8+ chars) copied verbatim from
          the output of a fetch/scan/recon tool. graphd checks each quote against the recorded
@@ -76,9 +79,6 @@ spec:
     - mcp:
         server: {kind: RemoteMCPServer, name: graphd}
         tools: [get_intent, add_asset, add_fact, add_finding, search_facts, complete_intent]
-    - mcp:
-        server: {kind: RemoteMCPServer, name: kagent-tool-server}
-        tools: [k8s_get_resources, k8s_get_pod_logs]
     # Web access via a normal-pod MCP server (reaches any host; no EgressPolicy needed).
     - mcp:
         server: {kind: RemoteMCPServer, name: fetchd}

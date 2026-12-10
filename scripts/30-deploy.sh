@@ -53,7 +53,8 @@ kubectl -n kagent get secret loop-tool-token >/dev/null 2>&1 || \
     --from-literal=token="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
 
 # Parameterized manifests (image / pull policy / service account) -> envsubst -> apply.
-for f in 20-graphd 25-fetchd 26-scand 27-reconsd 40-engine; do
+# 28-tool-egress: the NetworkPolicy that keeps the tool pods off private ranges.
+for f in 20-graphd 25-fetchd 26-scand 27-reconsd 28-tool-egress 40-engine; do
   envsubst '${LOOPKIT_IMAGE} ${SCAND_IMAGE} ${RECON_IMAGE} ${IMAGE_PULL_POLICY} ${SERVICE_ACCOUNT} ${SCAND_SERVICE_ACCOUNT} ${RECON_SERVICE_ACCOUNT}' \
     < "deploy/$f.yaml" | kubectl apply -f -
 done
@@ -81,7 +82,10 @@ else
   kubectl -n kagent delete egresspolicy loop-egress --ignore-not-found
 fi
 
-kubectl apply -f deploy/30-agents.yaml -f deploy/50-demo-target.yaml
+kubectl apply -f deploy/30-agents.yaml
+# loop ships no demo target: it only assesses external, authorized services. Remove the old
+# in-cluster Kubernetes-hygiene demo namespace left by earlier versions.
+kubectl delete namespace loopkit-demo --ignore-not-found --wait=false
 
 # k3d-on-Tailscale only: fetchd/scand can't use the CoreDNS ClusterIP over UDP; use public resolvers.
 if [ "$FLAVOR" = k3d ]; then

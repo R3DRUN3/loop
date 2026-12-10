@@ -1,0 +1,45 @@
+# Network-level wall for the tool servers (fetchd, scand, reconsd; pods labelled loop-role: tool).
+#
+# loop is an external scanner, but its tool pods run inside the cluster it is deployed in. netguard
+# (app/loopkit/netguard.py) refuses private targets before a tool runs; this policy makes that hold
+# for what an app-level check can't see: DNS rebinding, redirects followed inside nuclei/katana,
+# links a crawler finds, NSE scripts. Tool pods may reach only:
+#   - graphd (lease checks + output recording),
+#   - cluster DNS,
+#   - public IPv4 (every private, loopback, link-local/metadata, CGNAT and reserved range excluded).
+# IPv6 egress is not granted at all. loop assesses external, authorized services only: there is
+# deliberately no exception for in-cluster or private targets.
+#
+# Needs a CNI that enforces NetworkPolicy (k3s/k3d: yes, built in; kind >= 0.24; Calico, Cilium,
+# most managed clusters). Where it isn't enforced, netguard is the only layer.
+# Node-local DNS caches on 169.254.x (e.g. GKE NodeLocal DNSCache) are blocked by this policy: add
+# their address as an extra egress rule on such clusters.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: loop-tools-egress, namespace: kagent}
+spec:
+  podSelector: {matchLabels: {loop-role: tool}}
+  policyTypes: [Egress]
+  egress:
+    - to: [{podSelector: {matchLabels: {app: graphd}}}]
+      ports: [{protocol: TCP, port: 8080}]
+    - to:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}
+          podSelector: {matchLabels: {k8s-app: kube-dns}}
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: openshift-dns}}
+      ports: [{protocol: UDP, port: 53}, {protocol: TCP, port: 53}, {protocol: UDP, port: 5353}, {protocol: TCP, port: 5353}]
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 0.0.0.0/8
+              - 10.0.0.0/8
+              - 100.64.0.0/10
+              - 127.0.0.0/8
+              - 169.254.0.0/16
+              - 172.16.0.0/12
+              - 192.0.0.0/24
+              - 192.168.0.0/16
+              - 198.18.0.0/15
+              - 224.0.0.0/4
+              - 240.0.0.0/4

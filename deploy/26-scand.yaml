@@ -1,7 +1,7 @@
 # scand: nmap MCP server. A normal pod (not a substrate actor), so it has full pod networking
 # and can run real scans (SYN/UDP/connect) against any reachable host. The worker calls it as an
 # MCP tool (auto-allowed, like graphd/fetchd) -- no EgressPolicy involved. See app/loopkit/scand.py.
-# NOTE: no target allowlist yet (testing); scope it with SCAND_ALLOW before real engagements.
+# Targets are external only: netguard refuses private addresses, 28-tool-egress.yaml enforces it.
 apiVersion: apps/v1
 kind: Deployment
 metadata: {name: scand, namespace: kagent}
@@ -9,7 +9,7 @@ spec:
   replicas: 1
   selector: {matchLabels: {app: scand}}
   template:
-    metadata: {labels: {app: scand}}
+    metadata: {labels: {app: scand, loop-role: tool}}   # loop-role: tool -> 28-tool-egress.yaml
     spec:
       # Normal cluster DNS. (k3d-on-Tailscale patch applied by scripts/30-deploy.sh for FLAVOR=k3d.)
       # On OpenShift, SERVICE_ACCOUNT is bound to an SCC that permits NET_RAW/NET_ADMIN.

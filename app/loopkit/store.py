@@ -22,7 +22,7 @@ Design rules enforced in this file, not in prompts:
   - Evidence grounding: tool servers record every output under the caller's lease
     (`tool_outputs`). A finding's evidence quote is *grounded* only if it occurs
     verbatim in a recorded output of the same task. EVIDENCE_MODE=strict rejects
-    ungrounded quotes; flag (default) accepts them but labels them.
+    ungrounded quotes (the default); flag accepts them but labels them.
 """
 from __future__ import annotations
 
@@ -73,11 +73,11 @@ EVIDENCE_MODES = ("flag", "strict")
 SEED_INTENT_TITLE = "Survey the target and record an initial inventory"
 SEED_INTENT_INSTRUCTIONS = (
     "This is the opening reconnaissance pass for the goal. Read the goal, identify the concrete "
-    "target(s) it names (host, URL, namespace, repo, ...), and use your read/enumeration tools to "
+    "target(s) it names (domain, host, URL, IP, ...), and use your read/enumeration tools to "
     "discover what exists. Record every entity with add_asset and every concrete, verifiable "
     "observation with add_fact (reachable endpoints, services, technologies, versions, config, "
-    "exposed surface). For a web target the chain is subfinder_enum -> httpx_probe -> katana_crawl; "
-    "for a cluster it is the read-only k8s tools. Do NOT run active exploitation or vulnerability "
+    "exposed surface). For a web target the chain is subfinder_enum -> httpx_probe -> katana_crawl, "
+    "plus a light port_scan of the hosts it finds. Do NOT run active exploitation or vulnerability "
     "scans here (no nuclei, no intrusive nmap) and do NOT record findings: this pass only builds the "
     "inventory the planner will dispatch targeted tests against. Stop once you have a first inventory "
     "of assets and facts.")
@@ -148,7 +148,7 @@ def _split_key(ref: str) -> tuple[str, str]:
 
 
 class Store:
-    def __init__(self, path: str = ":memory:", evidence_mode: str = "flag", lease_ttl_s: float = 480):
+    def __init__(self, path: str = ":memory:", evidence_mode: str = "strict", lease_ttl_s: float = 480):
         if evidence_mode not in EVIDENCE_MODES:
             raise ValueError(f"evidence_mode must be one of {EVIDENCE_MODES}")
         self.evidence_mode, self.lease_ttl_s = evidence_mode, float(lease_ttl_s)
