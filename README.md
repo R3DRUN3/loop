@@ -1,5 +1,7 @@
 # loop
 
+  <img src="media/logo.png" width="400" alt="loop logo">
+
 **An autonomous, Kubernetes-native AI automation platform.**
 
 Loop is mainly engineered for authorised, AI-based penetration test but it sufficiently agnostic to cover many other automation use cases.  
