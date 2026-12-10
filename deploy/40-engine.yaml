@@ -1,0 +1,19 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: loop-engine, namespace: kagent}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: loop-engine}}
+  template:
+    metadata: {labels: {app: loop-engine}}
+    spec:
+      containers:
+        - name: engine
+          image: loopkit:dev
+          imagePullPolicy: IfNotPresent
+          command: ["python", "-m", "loopkit.engine"]
+          env:
+            - {name: GRAPHD_URL, value: "http://graphd.kagent.svc.cluster.local:8080"}
+            - {name: KAGENT_URL, value: "http://kagent-controller.kagent.svc.cluster.local:8083"}
+            - {name: WORKERS, value: "2"}
+            - {name: TASK_BUDGET_TOKENS, value: "600000"}

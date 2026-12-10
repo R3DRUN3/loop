@@ -1,0 +1,46 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: graphd-data, namespace: kagent}
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: {requests: {storage: 1Gi}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: graphd, namespace: kagent}
+spec:
+  replicas: 1            # SQLite: single writer. Swap store.py for Postgres to scale out.
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: graphd}}
+  template:
+    metadata: {labels: {app: graphd}}
+    spec:
+      containers:
+        - name: graphd
+          image: loopkit:dev
+          imagePullPolicy: IfNotPresent
+          command: ["python", "-m", "loopkit.graphd"]
+          env:
+            - {name: DB_PATH, value: /data/graph.db}
+            - {name: PORT, value: "8080"}
+          ports: [{containerPort: 8080}]
+          readinessProbe: {httpGet: {path: /healthz, port: 8080}}
+          volumeMounts: [{name: data, mountPath: /data}]
+      volumes:
+        - name: data
+          persistentVolumeClaim: {claimName: graphd-data}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: graphd, namespace: kagent}
+spec:
+  selector: {app: graphd}
+  ports: [{port: 8080, targetPort: 8080}]
+---
+apiVersion: api.kagent.dev/v1alpha3
+kind: RemoteMCPServer
+metadata: {name: graphd, namespace: kagent}
+spec:
+  description: Shared dual-graph memory for the loop
+  protocol: STREAMABLE_HTTP
+  url: http://graphd.kagent.svc.cluster.local:8080/mcp

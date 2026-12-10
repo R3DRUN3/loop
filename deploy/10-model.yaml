@@ -1,0 +1,15 @@
+# Rendered by scripts/20-model.sh (envsubst). Edit the FOUNDRY_* values in .env, never commit the key.
+apiVersion: api.kagent.dev/v1alpha3
+kind: ModelConfig
+metadata:
+  name: foundry-deepseek
+  namespace: kagent
+spec:
+  provider: Foundry
+  model: ${FOUNDRY_MODEL}
+  apiKeySecret: foundry-api-key
+  apiKeySecretKey: api-key
+  foundry:
+    endpoint: ${FOUNDRY_ENDPOINT}
+    deployment: ${FOUNDRY_DEPLOYMENT}
+    apiVersion: "${FOUNDRY_API_VERSION}"

@@ -1,0 +1,492 @@
+"""Dual-graph store: the single source of truth for the loop.
+
+Two graphs, linked by anchors (same idea as ARTEX, domain-agnostic):
+
+  * ASSET graph       what exists   (kind:key entities, deduplicated by the program)
+  * EXPLORATION graph what was tried (goal / intent / fact / finding nodes + edges)
+  * ANCHORS           which assets an intent targeted or observed
+
+Agents are stateless. Everything they know comes from here and everything
+they learn goes back here through MCP tools (see graphd.py).
+
+Design rules enforced in this file, not in prompts:
+  - Workers write only through a *lease*: a secret minted when the engine claims
+    an intent. A lease is valid only while its intent is `running`.
+  - `graph_version` is bumped only by worker/engine-originated changes. Planner
+    writes (add_intent, set_todolist, judge_goal) never bump it, so the planner
+    cannot wake itself in a loop.
+  - Duplicate intents are rejected by the program (normalized title).
+"""
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+import threading
+import time
+import uuid
+from contextlib import contextmanager
+from typing import Any
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS tasks(
+  id TEXT PRIMARY KEY, goal TEXT NOT NULL, brief TEXT DEFAULT '', scope TEXT DEFAULT 'default',
+  status TEXT NOT NULL DEFAULT 'running',      -- running|done|exhausted|stalled|timeout|failed
+  verdict TEXT DEFAULT '', summary TEXT DEFAULT '', todolist TEXT DEFAULT '',
+  graph_version INTEGER NOT NULL DEFAULT 0, tokens_used INTEGER NOT NULL DEFAULT 0,
+  created REAL, updated REAL);
+CREATE TABLE IF NOT EXISTS assets(
+  id TEXT PRIMARY KEY, scope TEXT NOT NULL, kind TEXT NOT NULL, key TEXT NOT NULL,
+  parent_id TEXT, attrs TEXT DEFAULT '{}', created REAL, UNIQUE(scope, kind, key));
+CREATE TABLE IF NOT EXISTS task_assets(
+  task_id TEXT, asset_id TEXT, PRIMARY KEY(task_id, asset_id));
+CREATE TABLE IF NOT EXISTS nodes(
+  id TEXT PRIMARY KEY, task_id TEXT NOT NULL, type TEXT NOT NULL,   -- goal|intent|fact|finding
+  title TEXT NOT NULL, body TEXT DEFAULT '{}', status TEXT DEFAULT '', lease TEXT,
+  severity TEXT DEFAULT '', created REAL, updated REAL);
+CREATE INDEX IF NOT EXISTS nodes_task ON nodes(task_id, type, status);
+CREATE TABLE IF NOT EXISTS edges(
+  src TEXT, dst TEXT, rel TEXT, PRIMARY KEY(src, dst, rel));      -- spawns|yields|proves|derived_from
+CREATE TABLE IF NOT EXISTS anchors(
+  node_id TEXT, asset_id TEXT, role TEXT, PRIMARY KEY(node_id, asset_id, role)); -- target|observed
+CREATE TABLE IF NOT EXISTS usage(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT, role TEXT, tokens INTEGER, ts REAL);
+"""
+
+SEVERITIES = ("info", "low", "medium", "high", "critical")
+OPEN = ("pending", "running", "done")  # statuses that block a duplicate intent
+
+
+def _now() -> float:
+    return time.time()
+
+
+def _id(prefix: str) -> str:
+    return f"{prefix}_{uuid.uuid4().hex[:10]}"
+
+
+def _norm(s: str) -> str:
+    return re.sub(r"\s+", " ", s.strip().lower())
+
+
+def _split_key(ref: str) -> tuple[str, str]:
+    """'pod:demo/web-1' -> ('pod', 'demo/web-1'). No prefix -> kind 'thing'."""
+    ref = ref.strip()
+    if ":" in ref:
+        kind, key = ref.split(":", 1)
+        return kind.strip().lower() or "thing", key.strip()
+    return "thing", ref
+
+
+class Store:
+    def __init__(self, path: str = ":memory:"):
+        self.db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
+        self.db.row_factory = sqlite3.Row
+        self.lock = threading.RLock()
+        self.db.execute("PRAGMA journal_mode=WAL")
+        self.db.execute("PRAGMA busy_timeout=5000")
+        self.db.executescript(SCHEMA)
+
+    @contextmanager
+    def tx(self):
+        with self.lock:
+            self.db.execute("BEGIN IMMEDIATE")
+            try:
+                yield self.db
+                self.db.execute("COMMIT")
+            except BaseException:
+                self.db.execute("ROLLBACK")
+                raise
+
+    # ------------------------------------------------------------------ tasks
+    def create_task(self, goal: str, brief: str = "", scope: str = "default",
+                    seed_assets: list[str] | None = None) -> dict:
+        tid = _id("task")
+        with self.tx() as db:
+            db.execute("INSERT INTO tasks(id,goal,brief,scope,created,updated) VALUES(?,?,?,?,?,?)",
+                       (tid, goal, brief, scope, _now(), _now()))
+            db.execute("INSERT INTO nodes(id,task_id,type,title,status,created,updated) VALUES(?,?,?,?,?,?,?)",
+                       (_id("goal"), tid, "goal", goal, "open", _now(), _now()))
+            for ref in seed_assets or []:
+                kind, key = _split_key(ref)
+                aid = self._upsert_asset(db, scope, kind, key)
+                db.execute("INSERT OR IGNORE INTO task_assets VALUES(?,?)", (tid, aid))
+        return {"task_id": tid}
+
+    def _task(self, tid: str) -> sqlite3.Row:
+        row = self.db.execute("SELECT * FROM tasks WHERE id=?", (tid,)).fetchone()
+        if not row:
+            raise KeyError(f"unknown task_id {tid!r}")
+        return row
+
+    def list_tasks(self, status: str | None = None) -> list[dict]:
+        q = "SELECT id,goal,status,verdict,tokens_used,created FROM tasks"
+        args: tuple = ()
+        if status:
+            q += " WHERE status=?"
+            args = (status,)
+        with self.lock:
+            return [dict(r) for r in self.db.execute(q + " ORDER BY created", args)]
+
+    def _bump(self, db, tid: str) -> None:
+        db.execute("UPDATE tasks SET graph_version=graph_version+1, updated=? WHERE id=?", (_now(), tid))
+
+    def set_status(self, tid: str, status: str, summary: str = "") -> dict:
+        with self.tx() as db:
+            self._task(tid)
+            db.execute("UPDATE tasks SET status=?, summary=CASE WHEN ?<>'' THEN ? ELSE summary END, updated=? WHERE id=?",
+                       (status, summary, summary, _now(), tid))
+        return {"task_id": tid, "status": status}
+
+    def state(self, tid: str) -> dict:
+        with self.lock:
+            t = self._task(tid)
+            counts = {r["status"]: r["n"] for r in self.db.execute(
+                "SELECT status, COUNT(*) n FROM nodes WHERE task_id=? AND type='intent' GROUP BY status", (tid,))}
+            return {"task_id": tid, "status": t["status"], "verdict": t["verdict"],
+                    "graph_version": t["graph_version"], "tokens_used": t["tokens_used"],
+                    "pending": counts.get("pending", 0), "running": counts.get("running", 0),
+                    "done": counts.get("done", 0), "failed": counts.get("failed", 0)}
+
+    def record_usage(self, tid: str, role: str, tokens: int) -> None:
+        with self.tx() as db:
+            db.execute("INSERT INTO usage(task_id,role,tokens,ts) VALUES(?,?,?,?)", (tid, role, tokens, _now()))
+            db.execute("UPDATE tasks SET tokens_used=tokens_used+? WHERE id=?", (tokens, tid))
+
+    # ----------------------------------------------------------------- assets
+    def _upsert_asset(self, db, scope: str, kind: str, key: str,
+                      parent: str | None = None, attrs: dict | None = None) -> str:
+        row = db.execute("SELECT id, attrs FROM assets WHERE scope=? AND kind=? AND key=?",
+                         (scope, kind, key)).fetchone()
+        parent_id = None
+        if parent:
+            pk, pkey = _split_key(parent)
+            prow = db.execute("SELECT id FROM assets WHERE scope=? AND kind=? AND key=?", (scope, pk, pkey)).fetchone()
+            parent_id = prow["id"] if prow else self._upsert_asset(db, scope, pk, pkey)
+        if row:
+            merged = {**json.loads(row["attrs"] or "{}"), **(attrs or {})}
+            db.execute("UPDATE assets SET attrs=?, parent_id=COALESCE(?, parent_id) WHERE id=?",
+                       (json.dumps(merged), parent_id, row["id"]))
+            return row["id"]
+        aid = _id("asset")
+        db.execute("INSERT INTO assets(id,scope,kind,key,parent_id,attrs,created) VALUES(?,?,?,?,?,?,?)",
+                   (aid, scope, kind, key, parent_id, json.dumps(attrs or {}), _now()))
+        return aid
+
+    def _asset_ids(self, db, scope: str, refs: list[str], create: bool) -> tuple[list[str], list[str]]:
+        found, missing = [], []
+        for ref in refs or []:
+            kind, key = _split_key(ref)
+            row = db.execute("SELECT id FROM assets WHERE scope=? AND kind=? AND key=?", (scope, kind, key)).fetchone()
+            if row:
+                found.append(row["id"])
+            elif create:
+                found.append(self._upsert_asset(db, scope, kind, key))
+            else:
+                missing.append(ref)
+        return found, missing
+
+    def _asset_view(self, db, ids: list[str]) -> list[dict]:
+        out = []
+        for aid in ids:
+            r = db.execute("SELECT a.kind,a.key,a.attrs,p.kind pk,p.key pkey FROM assets a "
+                           "LEFT JOIN assets p ON p.id=a.parent_id WHERE a.id=?", (aid,)).fetchone()
+            if r:
+                out.append({"ref": f"{r['kind']}:{r['key']}", "parent": f"{r['pk']}:{r['pkey']}" if r["pk"] else None,
+                            "attrs": json.loads(r["attrs"] or "{}")})
+        return out
+
+    # ---------------------------------------------------- planner-side writes
+    def add_intent(self, tid: str, title: str, instructions: str, asset_refs: list[str] | None = None,
+                   based_on_facts: list[str] | None = None) -> dict:
+        title, instructions = title.strip(), instructions.strip()
+        if not title or not instructions:
+            raise ValueError("title and instructions are required")
+        with self.tx() as db:
+            t = self._task(tid)
+            if t["status"] != "running":
+                raise ValueError(f"task is {t['status']}, cannot add intents")
+            same = [r for r in db.execute("SELECT id,title,status FROM nodes WHERE task_id=? AND type='intent'", (tid,))
+                    if _norm(r["title"]) == _norm(title)]
+            live = [r for r in same if r["status"] in OPEN]
+            if live:
+                return {"created": False, "intent_id": live[0]["id"], "status": live[0]["status"],
+                        "note": "duplicate of an existing intent; not created"}
+            if sum(1 for r in same if r["status"] == "failed") >= 3:
+                return {"created": False, "note": "this intent failed 3 times; rethink the approach"}
+            iid = _id("intent")
+            db.execute("INSERT INTO nodes(id,task_id,type,title,body,status,created,updated) VALUES(?,?,?,?,?,?,?,?)",
+                       (iid, tid, "intent", title, json.dumps({"instructions": instructions}), "pending", _now(), _now()))
+            goal = db.execute("SELECT id FROM nodes WHERE task_id=? AND type='goal'", (tid,)).fetchone()
+            db.execute("INSERT OR IGNORE INTO edges VALUES(?,?,?)", (goal["id"], iid, "spawns"))
+            ids, missing = self._asset_ids(db, t["scope"], asset_refs or [], create=False)
+            for aid in ids:
+                db.execute("INSERT OR IGNORE INTO anchors VALUES(?,?,?)", (iid, aid, "target"))
+            bad = []
+            for fid in based_on_facts or []:
+                if db.execute("SELECT 1 FROM nodes WHERE id=? AND task_id=? AND type='fact'", (fid, tid)).fetchone():
+                    db.execute("INSERT OR IGNORE INTO edges VALUES(?,?,?)", (fid, iid, "derived_from"))
+                else:
+                    bad.append(fid)
+        out: dict[str, Any] = {"created": True, "intent_id": iid}
+        if missing:
+            out["unknown_assets_ignored"] = missing
+        if bad:
+            out["unknown_facts_ignored"] = bad
+        return out
+
+    def set_todolist(self, tid: str, text: str) -> dict:
+        with self.tx() as db:
+            self._task(tid)
+            db.execute("UPDATE tasks SET todolist=?, updated=? WHERE id=?", (text, _now(), tid))
+        return {"ok": True}
+
+    def judge(self, tid: str, verdict: str, summary: str) -> dict:
+        if verdict not in ("proven", "continue", "exhausted"):
+            raise ValueError("verdict must be one of: proven, continue, exhausted")
+        with self.tx() as db:
+            t = self._task(tid)
+            st = self.state(tid)
+            if verdict == "exhausted" and (st["pending"] or st["running"]):
+                raise ValueError("cannot declare exhausted while intents are still pending/running")
+            status = {"proven": "done", "exhausted": "exhausted"}.get(verdict, t["status"])
+            db.execute("UPDATE tasks SET verdict=?, summary=?, status=?, updated=? WHERE id=?",
+                       (verdict, summary, status, _now(), tid))
+        return {"task_status": status}
+
+    # --------------------------------------------------- engine-side lifecycle
+    def claim_next(self, tid: str) -> dict | None:
+        with self.tx() as db:
+            t = self._task(tid)
+            row = db.execute("SELECT * FROM nodes WHERE task_id=? AND type='intent' AND status='pending' "
+                             "ORDER BY created LIMIT 1", (tid,)).fetchone()
+            if not row:
+                return None
+            lease = uuid.uuid4().hex
+            db.execute("UPDATE nodes SET status='running', lease=?, updated=? WHERE id=?", (lease, _now(), row["id"]))
+            ids = [r["asset_id"] for r in db.execute(
+                "SELECT asset_id FROM anchors WHERE node_id=? AND role='target'", (row["id"],))]
+            return {"id": row["id"], "lease": lease, "title": row["title"],
+                    "instructions": json.loads(row["body"]).get("instructions", ""),
+                    "assets": self._asset_view(db, ids), "goal": t["goal"]}
+
+    def finish_intent(self, intent_id: str, status: str, summary: str) -> dict:
+        if status not in ("done", "failed"):
+            raise ValueError("status must be done or failed")
+        with self.tx() as db:
+            row = db.execute("SELECT * FROM nodes WHERE id=? AND type='intent'", (intent_id,)).fetchone()
+            if not row:
+                raise KeyError("unknown intent")
+            body = json.loads(row["body"])
+            body["summary"] = summary
+            db.execute("UPDATE nodes SET status=?, body=?, updated=? WHERE id=?",
+                       (status, json.dumps(body), _now(), intent_id))
+            self._bump(db, row["task_id"])
+        return {"intent_id": intent_id, "status": status}
+
+    def intent_status(self, intent_id: str) -> str:
+        with self.lock:
+            r = self.db.execute("SELECT status FROM nodes WHERE id=? AND type='intent'", (intent_id,)).fetchone()
+            return r["status"] if r else "unknown"
+
+    def requeue_running(self, tid: str) -> int:
+        """After an engine restart: orphaned leases go back to pending."""
+        with self.tx() as db:
+            cur = db.execute("UPDATE nodes SET status='pending', lease=NULL WHERE task_id=? AND type='intent' "
+                             "AND status='running'", (tid,))
+            return cur.rowcount
+
+    # ---------------------------------------------------- worker-side (leased)
+    def _lease(self, db, lease: str) -> tuple[sqlite3.Row, sqlite3.Row]:
+        row = db.execute("SELECT * FROM nodes WHERE lease=? AND type='intent' AND status='running'",
+                         (lease,)).fetchone() if lease else None
+        if not row:
+            raise PermissionError("invalid or expired lease: you may only write while your intent is running")
+        return row, self._task(row["task_id"])
+
+    def task_of_lease(self, lease: str) -> str:
+        with self.lock:
+            _, t = self._lease(self.db, lease)
+            return t["id"]
+
+    def get_intent(self, lease: str) -> dict:
+        with self.lock:
+            it, t = self._lease(self.db, lease)
+            targets = [r["asset_id"] for r in self.db.execute(
+                "SELECT asset_id FROM anchors WHERE node_id=? AND role='target'", (it["id"],))]
+            prior = []
+            if targets:
+                q = ",".join("?" * len(targets))
+                prior = [{"fact_id": r["id"], "text": r["title"]} for r in self.db.execute(
+                    f"SELECT DISTINCT n.id, n.title FROM nodes n JOIN anchors a ON a.node_id=n.id "
+                    f"WHERE n.type='fact' AND n.task_id=? AND a.asset_id IN ({q}) ORDER BY n.created DESC LIMIT 20",
+                    (t["id"], *targets))]
+            return {"goal": t["goal"], "brief": t["brief"], "intent_id": it["id"], "title": it["title"],
+                    "instructions": json.loads(it["body"]).get("instructions", ""),
+                    "assets": self._asset_view(self.db, targets), "known_facts_about_these_assets": prior}
+
+    def add_asset(self, lease: str, kind: str, key: str, parent: str = "", attrs: dict | None = None) -> dict:
+        with self.tx() as db:
+            it, t = self._lease(db, lease)
+            aid = self._upsert_asset(db, t["scope"], kind.strip().lower(), key.strip(), parent or None, attrs)
+            db.execute("INSERT OR IGNORE INTO task_assets VALUES(?,?)", (t["id"], aid))
+            db.execute("INSERT OR IGNORE INTO anchors VALUES(?,?,?)", (it["id"], aid, "observed"))
+            self._bump(db, t["id"])
+        return {"asset": f"{kind.strip().lower()}:{key.strip()}"}
+
+    def add_fact(self, lease: str, text: str, asset_refs: list[str] | None = None) -> dict:
+        if not text.strip():
+            raise ValueError("text is required")
+        with self.tx() as db:
+            it, t = self._lease(db, lease)
+            fid = _id("fact")
+            db.execute("INSERT INTO nodes(id,task_id,type,title,status,created,updated) VALUES(?,?,?,?,?,?,?)",
+                       (fid, t["id"], "fact", text.strip(), "recorded", _now(), _now()))
+            db.execute("INSERT OR IGNORE INTO edges VALUES(?,?,?)", (it["id"], fid, "yields"))
+            ids, _ = self._asset_ids(db, t["scope"], asset_refs or [], create=True)
+            for aid in ids:
+                db.execute("INSERT OR IGNORE INTO task_assets VALUES(?,?)", (t["id"], aid))
+                db.execute("INSERT OR IGNORE INTO anchors VALUES(?,?,?)", (fid, aid, "observed"))
+            self._bump(db, t["id"])
+        return {"fact_id": fid}
+
+    def add_finding(self, lease: str, title: str, severity: str, description: str,
+                    evidence: list[str], asset_refs: list[str] | None = None) -> dict:
+        severity = severity.strip().lower()
+        if severity not in SEVERITIES:
+            raise ValueError(f"severity must be one of {SEVERITIES}")
+        evidence = [e.strip() for e in (evidence or []) if e and e.strip()]
+        if not evidence:
+            raise ValueError("a finding needs at least one evidence quote copied verbatim from tool output")
+        with self.tx() as db:
+            it, t = self._lease(db, lease)
+            dup = [r for r in db.execute("SELECT id,body FROM nodes WHERE task_id=? AND type='finding'", (t["id"],))
+                   if _norm(json.loads(r["body"]).get("_t", "")) == _norm(title)]
+            if dup:  # merge evidence into the existing finding instead of duplicating it
+                body = json.loads(dup[0]["body"])
+                body["evidence"] = list(dict.fromkeys(body.get("evidence", []) + evidence))
+                db.execute("UPDATE nodes SET body=?, updated=? WHERE id=?", (json.dumps(body), _now(), dup[0]["id"]))
+                fid, merged = dup[0]["id"], True
+            else:
+                fid, merged = _id("finding"), False
+                db.execute("INSERT INTO nodes(id,task_id,type,title,body,status,severity,created,updated) "
+                           "VALUES(?,?,?,?,?,?,?,?,?)",
+                           (fid, t["id"], "finding", title.strip(),
+                            json.dumps({"_t": title, "description": description, "evidence": evidence}),
+                            "unverified", severity, _now(), _now()))
+            db.execute("INSERT OR IGNORE INTO edges VALUES(?,?,?)", (it["id"], fid, "proves"))
+            ids, _ = self._asset_ids(db, t["scope"], asset_refs or [], create=True)
+            for aid in ids:
+                db.execute("INSERT OR IGNORE INTO task_assets VALUES(?,?)", (t["id"], aid))
+                db.execute("INSERT OR IGNORE INTO anchors VALUES(?,?,?)", (fid, aid, "observed"))
+            self._bump(db, t["id"])
+        return {"finding_id": fid, "merged_into_existing": merged}
+
+    def complete_intent(self, lease: str, status: str, summary: str) -> dict:
+        with self.lock:
+            it, _ = self._lease(self.db, lease)
+        return self.finish_intent(it["id"], status, summary)
+
+    def search(self, tid: str, query: str, types: tuple[str, ...] = ("fact", "finding", "intent")) -> list[dict]:
+        like = f"%{query.strip().lower()}%"
+        q = ",".join("?" * len(types))
+        with self.lock:
+            rows = self.db.execute(
+                f"SELECT id,type,title,status,severity,body FROM nodes WHERE task_id=? AND type IN ({q}) "
+                f"AND (lower(title) LIKE ? OR lower(body) LIKE ?) ORDER BY created DESC LIMIT 20",
+                (tid, *types, like, like)).fetchall()
+        return [{"id": r["id"], "type": r["type"], "text": r["title"], "status": r["status"],
+                 **({"severity": r["severity"]} if r["severity"] else {})} for r in rows]
+
+    # ------------------------------------------------------------------ reads
+    def _anchored(self, db, node_id: str) -> list[str]:
+        return [f"{r['kind']}:{r['key']}" for r in db.execute(
+            "SELECT a.kind,a.key FROM anchors n JOIN assets a ON a.id=n.asset_id WHERE n.node_id=?", (node_id,))]
+
+    def _anchored_role(self, db, node_id: str, role: str) -> list[str]:
+        return [f"{r['kind']}:{r['key']}" for r in db.execute(
+            "SELECT a.kind,a.key FROM anchors n JOIN assets a ON a.id=n.asset_id WHERE n.node_id=? AND n.role=?",
+            (node_id, role))]
+
+    def coverage(self, tid: str) -> dict:
+        with self.lock:
+            rows = self.db.execute(
+                "SELECT a.kind,a.key, EXISTS(SELECT 1 FROM anchors an JOIN nodes n ON n.id=an.node_id "
+                "  WHERE an.asset_id=a.id AND an.role='target' AND n.type='intent' AND n.status='done') tested "
+                "FROM task_assets ta JOIN assets a ON a.id=ta.asset_id WHERE ta.task_id=?", (tid,)).fetchall()
+        untested = [f"{r['kind']}:{r['key']}" for r in rows if not r["tested"]]
+        return {"total": len(rows), "tested": len(rows) - len(untested), "untested": untested[:50]}
+
+    def overview(self, tid: str) -> dict:
+        with self.lock:
+            t, db = self._task(tid), self.db
+            intents = [{"id": r["id"], "title": r["title"], "status": r["status"],
+                        "summary": json.loads(r["body"]).get("summary", ""),
+                        "targets": self._anchored_role(db, r["id"], "target")}
+                       for r in db.execute("SELECT * FROM nodes WHERE task_id=? AND type='intent' "
+                                           "ORDER BY created DESC LIMIT 40", (tid,))]
+            facts = [{"id": r["id"], "text": r["title"], "assets": self._anchored(db, r["id"])}
+                     for r in db.execute("SELECT * FROM nodes WHERE task_id=? AND type='fact' "
+                                         "ORDER BY created DESC LIMIT 40", (tid,))]
+            findings = [{"id": r["id"], "title": r["title"], "severity": r["severity"], "status": r["status"],
+                         "evidence_count": len(json.loads(r["body"]).get("evidence", [])),
+                         "assets": self._anchored(db, r["id"])}
+                        for r in db.execute("SELECT * FROM nodes WHERE task_id=? AND type='finding' "
+                                            "ORDER BY created", (tid,))]
+        return {"task": {"id": tid, "goal": t["goal"], "brief": t["brief"], "status": t["status"],
+                         "verdict": t["verdict"]},
+                "todolist": t["todolist"], "counts": self.state(tid),
+                "intents_newest_first": intents, "facts_newest_first": facts,
+                "findings": findings, "coverage": self.coverage(tid)}
+
+    def list_intents(self, tid: str, status: str = "") -> list[dict]:
+        q, args = "SELECT * FROM nodes WHERE task_id=? AND type='intent'", [tid]
+        if status:
+            q += " AND status=?"
+            args.append(status)
+        with self.lock:
+            return [{"id": r["id"], "title": r["title"], "status": r["status"],
+                     "summary": json.loads(r["body"]).get("summary", "")}
+                    for r in self.db.execute(q + " ORDER BY created", args)]
+
+    def graph(self, tid: str) -> dict:
+        with self.lock:
+            nodes = [dict(r) for r in self.db.execute(
+                "SELECT id,type,title,status,severity FROM nodes WHERE task_id=?", (tid,))]
+            ids = {n["id"] for n in nodes}
+            edges = [dict(r) for r in self.db.execute("SELECT * FROM edges") if r["src"] in ids]
+            anchors = [dict(r) for r in self.db.execute(
+                "SELECT n.node_id, a.kind||':'||a.key AS asset, n.role FROM anchors n JOIN assets a ON a.id=n.asset_id")
+                if r["node_id"] in ids]
+        return {"nodes": nodes, "edges": edges, "anchors": anchors, "coverage": self.coverage(tid)}
+
+    def report(self, tid: str) -> str:
+        o = self.overview(tid)
+        t, cov = o["task"], o["coverage"]
+        L = [f"# Report: {t['goal']}", "",
+             f"- status: **{t['status']}** (verdict: {t['verdict'] or 'n/a'})",
+             f"- intents: {o['counts']['done']} done, {o['counts']['failed']} failed",
+             f"- coverage: {cov['tested']}/{cov['total']} assets tested",
+             f"- tokens: {o['counts']['tokens_used']}", ""]
+        with self.lock:
+            summ = self._task(tid)["summary"]
+            if summ:
+                L += ["## Summary", summ, ""]
+            L.append("## Findings")
+            fs = list(self.db.execute("SELECT * FROM nodes WHERE task_id=? AND type='finding' "
+                                      "ORDER BY CASE severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 "
+                                      "WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END", (tid,)))
+            if not fs:
+                L.append("_none_")
+            for f in fs:
+                b = json.loads(f["body"])
+                L += ["", f"### [{f['severity'].upper()}] {f['title']}  ({f['status']})",
+                      f"Assets: {', '.join(self._anchored(self.db, f['id'])) or '-'}", "", b.get("description", ""),
+                      "", "Evidence:"] + [f"> {e}" for e in b.get("evidence", [])]
+            L += ["", "## Facts"]
+            L += [f"- {r['title']}" for r in self.db.execute(
+                "SELECT title FROM nodes WHERE task_id=? AND type='fact' ORDER BY created", (tid,))] or ["_none_"]
+            L += ["", "## Exploration lineage"]
+            for r in self.db.execute("SELECT * FROM nodes WHERE task_id=? AND type='intent' ORDER BY created", (tid,)):
+                L.append(f"- [{r['status']}] {r['title']} — {json.loads(r['body']).get('summary', '')}")
+        return "\n".join(L) + "\n"
