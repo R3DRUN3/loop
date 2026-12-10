@@ -50,8 +50,12 @@ spec:
            - Vulnerability scan (nuclei_scan): run it ONLY when your intent is explicitly about
              vuln/CVE scanning, and always TARGETED -- tags matching the already-detected tech plus
              severity='critical,high'. Never an untargeted nuclei run, and never "just in case".
-           - Web requests: fetch_url/http_request. Network ports: port_scan/run_nmap. Kubernetes:
-             the read-only k8s tools.
+           - Web requests: fetch_url for a quick GET; http_request is your curl -- any method, your
+             own headers (Cookie/Authorization/Origin/...), a raw body, and follow_redirects=False
+             (default) so you SEE a 301/302 and its Location instead of chasing it. Both return the
+             FULL response headers (audit CSP/HSTS/X-Frame-Options/etc. from `headers`), set_cookie,
+             the redirect chain and timing; binary bodies arrive as body_base64. Network ports:
+             port_scan/run_nmap. Kubernetes: the read-only k8s tools.
          These tool servers run outside your sandbox, so prefer them over your own shell for all
          network access (your shell only reaches allow-listed egress hosts). Only test authorized
          targets. Every fetch/scan/recon tool takes `lease`: pass your lease exactly. It is checked

@@ -38,14 +38,23 @@ grounded against. See [security.md](security.md#evidence-required-findings).
 
 `app/loopkit/fetchd.py`, `deploy/25-fetchd.yaml`. Tools:
 
-- `fetch_url(url, max_bytes)` — GET a URL.
-- `http_request(method, url, headers, body, max_bytes)` — arbitrary verb/headers/body.
+- `fetch_url(url, max_bytes)` — GET a URL (follows up to 5 redirects).
+- `http_request(method, url, headers, body, max_bytes, follow_redirects, max_redirects)` — the
+  worker's curl: any verb, caller-supplied headers (Cookie/Authorization/Origin/...), a raw body,
+  and redirect handling **off by default** so a 301/302 is returned rather than chased.
+
+Both return: `status`, `final_url`, `content_type`, **all** response `headers` (so CSP/HSTS/etc. are
+auditable), `set_cookie` (one entry per cookie), `body` (or `body_base64` for binary), `bytes`,
+`truncated`, `binary`, `elapsed_ms`, and the `redirects` hop chain.
 
 Notes:
 - **SSRF guard.** Refuses private/loopback/link-local/metadata addresses (e.g. `169.254.169.254`) so
-  the untrusted agent can't pivot into the cluster. Set `FETCHD_ALLOW_PRIVATE=1` to allow in-cluster
-  hosts intentionally.
-- Caps response size; returns status, headers and body as data.
+  the untrusted agent can't pivot into the cluster. Redirects are followed **manually**, re-checking
+  each hop's host against the same guard, so a 302 to an internal IP is refused too. Set
+  `FETCHD_ALLOW_PRIVATE=1` to allow in-cluster hosts intentionally.
+- Caps response size (`max_bytes`, hard ceiling 5 MB).
+- Not curl-complete: no client certs, proxies, HTTP/2 prior-knowledge or raw request lines. If you
+  need those, add a curl-subprocess tool (see the fetchd pattern) rather than widening this one.
 
 ## scand — network scanning (nmap)
 

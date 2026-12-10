@@ -140,10 +140,16 @@ async def handle(req):
 
 
 async def page(_):
-    return PlainTextResponse(PAGE)
+    return PlainTextResponse(PAGE, headers={"X-Test": "curlish", "X-Powered-By": "fake/1.0"})
+
+
+async def redir(_):
+    # 302 -> /page, for exercising fetchd's manual (re-guarded) redirect following
+    return PlainTextResponse("", status_code=302, headers={"Location": "/page", "X-Hop": "1"})
 
 
 app = Starlette(routes=[Route("/agents/{ns}/{name}", handle, methods=["POST"]),
-                        Route("/page", page, methods=["GET"])])
+                        Route("/page", page, methods=["GET"]),
+                        Route("/redir", redir, methods=["GET"])])
 if __name__ == "__main__":
     uvicorn.run(app, host="127.0.0.1", port=PORT, log_level="warning")

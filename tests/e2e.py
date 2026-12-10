@@ -154,6 +154,30 @@ def main():
               {"GRAPHD_URL": GRAPHD, "FETCHD_URL": f"http://127.0.0.1:{F_PORT}"}, "fake")
         time.sleep(1.0)
 
+        # --- 0 fetchd is curl-grade: full headers, controllable + re-guarded redirects
+        def mcp(base, tool, args):
+            r = httpx.post(f"{base}/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                           "params": {"name": tool, "arguments": args}},
+                           headers={"Accept": "application/json, text/event-stream"}, timeout=20).json()["result"]
+            if r.get("isError"):
+                return {"_error": r["content"][0]["text"]}
+            sc = r.get("structuredContent")
+            return sc if sc is not None else json.loads(r["content"][0]["text"])
+        tcap = httpx.post(f"{GRAPHD}/api/tasks", json={"goal": "cap", "seed": False}).json()["task_id"]
+        mcp(GRAPHD, "add_intent", {"task_id": tcap, "title": "cap", "instructions": "x"})
+        lease = httpx.post(f"{GRAPHD}/api/tasks/{tcap}/claim").json()["intent"]["lease"]
+        FAKE = f"http://127.0.0.1:{K_PORT}"
+        nof = mcp(f"http://127.0.0.1:{F_PORT}", "http_request",
+                  {"lease": lease, "method": "GET", "url": f"{FAKE}/redir", "follow_redirects": False})
+        check(nof["status"] == 302 and nof["redirects"] == [] and nof["headers"].get("location") == "/page",
+              f"http_request shows a 302 + Location instead of chasing it ({nof.get('status')})")
+        yesf = mcp(f"http://127.0.0.1:{F_PORT}", "http_request",
+                   {"lease": lease, "method": "GET", "url": f"{FAKE}/redir", "follow_redirects": True})
+        check(yesf["status"] == 200 and len(yesf["redirects"]) == 1 and yesf["redirects"][0]["status"] == 302
+              and yesf["headers"].get("x-powered-by") == "fake/1.0",
+              f"follow_redirects chases the hop (re-guarded) and returns ALL headers ({yesf.get('status')}, hops={len(yesf.get('redirects', []))})")
+        httpx.post(f"{GRAPHD}/api/tasks/{tcap}/status", json={"status": "done", "summary": "cap done"})
+
         # --- 1 happy path
         t, st = run_task("find what is wrong")
         check(st["status"] == "done" and st["verdict"] == "proven", f"happy path ends done/proven ({st})")

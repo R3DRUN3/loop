@@ -19,7 +19,9 @@ what hasn't, and the known constraints — so nothing in the README over-promise
   default-SA token automount, no NetworkPolicy/quota, …).
 - **Worker web access** — `fetchd` deploys, the worker's `RemoteMCPServer` discovers its tools, and
   `fetch_url` returns HTTP 200 for both `example.com` and a CNAME host (`juice-shop.herokuapp.com`)
-  that the per-origin `EgressPolicy` could never reach.
+  that the per-origin `EgressPolicy` could never reach. `http_request` is curl-grade (any verb,
+  caller headers, full response headers, controllable + re-guarded redirects, binary as base64);
+  its redirect handling and full-header return are covered in `tests/e2e.py`.
 - **Security tooling** — all four `reconsd` tools run live (httpx fingerprint, katana crawl, nuclei
   targeted scan with ~14k templates baked into the image) and the worker binds them; `scand`/nmap
   present and wired.
