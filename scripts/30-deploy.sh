@@ -13,28 +13,30 @@ TAG="${IMAGE_TAG:-dev}"
 export IMAGE_PULL_POLICY="${IMAGE_PULL_POLICY:-IfNotPresent}"
 export SERVICE_ACCOUNT="${SERVICE_ACCOUNT:-default}"
 export SCAND_SERVICE_ACCOUNT="${SCAND_SERVICE_ACCOUNT:-$SERVICE_ACCOUNT}"
+export RECON_SERVICE_ACCOUNT="${RECON_SERVICE_ACCOUNT:-$SERVICE_ACCOUNT}"
 
 build_images() {
   docker build -t "$1" .
   docker build -t "$2" -f deploy/scand.Dockerfile .
+  docker build -t "$3" -f deploy/recon.Dockerfile .
 }
 
 echo "== flavor: $FLAVOR =="
 case "$FLAVOR" in
   k3d|kind|minikube)
-    export LOOPKIT_IMAGE="loopkit:$TAG" SCAND_IMAGE="scand:$TAG"
-    build_images "$LOOPKIT_IMAGE" "$SCAND_IMAGE"
+    export LOOPKIT_IMAGE="loopkit:$TAG" SCAND_IMAGE="scand:$TAG" RECON_IMAGE="reconsd:$TAG"
+    build_images "$LOOPKIT_IMAGE" "$SCAND_IMAGE" "$RECON_IMAGE"
     case "$FLAVOR" in
-      k3d)      k3d image import "$LOOPKIT_IMAGE" "$SCAND_IMAGE" -c "${CLUSTER:-loopkit}" ;;
-      kind)     kind load docker-image "$LOOPKIT_IMAGE" "$SCAND_IMAGE" --name "${CLUSTER:-kind}" ;;
-      minikube) minikube image load "$LOOPKIT_IMAGE"; minikube image load "$SCAND_IMAGE" ;;
+      k3d)      k3d image import "$LOOPKIT_IMAGE" "$SCAND_IMAGE" "$RECON_IMAGE" -c "${CLUSTER:-loopkit}" ;;
+      kind)     kind load docker-image "$LOOPKIT_IMAGE" "$SCAND_IMAGE" "$RECON_IMAGE" --name "${CLUSTER:-kind}" ;;
+      minikube) minikube image load "$LOOPKIT_IMAGE"; minikube image load "$SCAND_IMAGE"; minikube image load "$RECON_IMAGE" ;;
     esac
     ;;
   cloud|openshift)
     : "${IMAGE_REGISTRY:?set IMAGE_REGISTRY in .env for $FLAVOR (e.g. ghcr.io/you, <acct>.dkr.ecr.<region>.amazonaws.com)}"
-    export LOOPKIT_IMAGE="$IMAGE_REGISTRY/loopkit:$TAG" SCAND_IMAGE="$IMAGE_REGISTRY/scand:$TAG"
-    build_images "$LOOPKIT_IMAGE" "$SCAND_IMAGE"
-    docker push "$LOOPKIT_IMAGE"; docker push "$SCAND_IMAGE"
+    export LOOPKIT_IMAGE="$IMAGE_REGISTRY/loopkit:$TAG" SCAND_IMAGE="$IMAGE_REGISTRY/scand:$TAG" RECON_IMAGE="$IMAGE_REGISTRY/reconsd:$TAG"
+    build_images "$LOOPKIT_IMAGE" "$SCAND_IMAGE" "$RECON_IMAGE"
+    docker push "$LOOPKIT_IMAGE"; docker push "$SCAND_IMAGE"; docker push "$RECON_IMAGE"
     if [ "$FLAVOR" = openshift ]; then
       export SERVICE_ACCOUNT=loopkit SCAND_SERVICE_ACCOUNT=loopkit-scand
       kubectl apply -f deploy/flavors/openshift-rbac.yaml
@@ -42,16 +44,17 @@ case "$FLAVOR" in
     ;;
   *) echo "unknown FLAVOR: $FLAVOR" >&2; exit 2 ;;
 esac
-echo "images: $LOOPKIT_IMAGE | $SCAND_IMAGE  (pull=$IMAGE_PULL_POLICY, sa=$SERVICE_ACCOUNT/$SCAND_SERVICE_ACCOUNT)"
+echo "images: $LOOPKIT_IMAGE | $SCAND_IMAGE | $RECON_IMAGE  (pull=$IMAGE_PULL_POLICY, sa=$SERVICE_ACCOUNT/$SCAND_SERVICE_ACCOUNT/$RECON_SERVICE_ACCOUNT)"
 
 # Parameterized manifests (image / pull policy / service account) -> envsubst -> apply.
-for f in 20-graphd 25-fetchd 26-scand 40-engine; do
-  envsubst '${LOOPKIT_IMAGE} ${SCAND_IMAGE} ${IMAGE_PULL_POLICY} ${SERVICE_ACCOUNT} ${SCAND_SERVICE_ACCOUNT}' \
+for f in 20-graphd 25-fetchd 26-scand 27-reconsd 40-engine; do
+  envsubst '${LOOPKIT_IMAGE} ${SCAND_IMAGE} ${RECON_IMAGE} ${IMAGE_PULL_POLICY} ${SERVICE_ACCOUNT} ${SCAND_SERVICE_ACCOUNT} ${RECON_SERVICE_ACCOUNT}' \
     < "deploy/$f.yaml" | kubectl apply -f -
 done
-kubectl -n kagent rollout status deploy/graphd --timeout=120s
-kubectl -n kagent rollout status deploy/fetchd --timeout=120s
-kubectl -n kagent rollout status deploy/scand  --timeout=120s
+kubectl -n kagent rollout status deploy/graphd   --timeout=120s
+kubectl -n kagent rollout status deploy/fetchd   --timeout=120s
+kubectl -n kagent rollout status deploy/scand    --timeout=120s
+kubectl -n kagent rollout status deploy/reconsd  --timeout=180s
 
 # Worker-only egress (DNS + HTTP/HTTPS), generated from $EGRESS_ORIGINS (deny-by-default: empty = none).
 if [ -n "${EGRESS_ORIGINS:-}" ]; then
@@ -69,11 +72,12 @@ kubectl apply -f deploy/30-agents.yaml -f deploy/50-demo-target.yaml
 
 # k3d-on-Tailscale only: fetchd/scand can't use the CoreDNS ClusterIP over UDP; use public resolvers.
 if [ "$FLAVOR" = k3d ]; then
-  for d in fetchd scand; do
+  for d in fetchd scand reconsd; do
     kubectl -n kagent patch deploy "$d" --type merge --patch-file deploy/flavors/k3d-dns-patch.yaml
   done
-  kubectl -n kagent rollout status deploy/fetchd --timeout=120s
-  kubectl -n kagent rollout status deploy/scand  --timeout=120s
+  kubectl -n kagent rollout status deploy/fetchd   --timeout=120s
+  kubectl -n kagent rollout status deploy/scand    --timeout=120s
+  kubectl -n kagent rollout status deploy/reconsd  --timeout=180s
 fi
 
 kubectl -n kagent get agents,agenttemplates,egresspolicies

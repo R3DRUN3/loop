@@ -138,6 +138,31 @@ Notes:
   *own* shell must reach a stable host; it's not the path for general web access.
 - **Browser rendering (future).** For JS-heavy SPAs, add a Playwright MCP pod the same way as fetchd.
 
+## Security tooling: `scand` + `reconsd` (authorized assessment)
+
+The same out-of-sandbox MCP pattern gives the worker real pentest tooling. Each is a **normal pod**
+with full pod networking (so raw sockets / any host), named in the worker's `AgentTemplate` so calls
+are auto-allowed — no `EgressPolicy`, sandbox intact, output returned as untrusted **DATA** for
+evidence-backed findings.
+
+- **`scand`** (`app/loopkit/scand.py`, `deploy/26-scand.yaml`) — nmap. Tools `port_scan` (connect/syn/
+  udp/ping/version) and `run_nmap`. Adds `NET_RAW`/`NET_ADMIN` for SYN/UDP/OS-detection.
+- **`reconsd`** (`app/loopkit/reconsd.py`, `deploy/27-reconsd.yaml`) — ProjectDiscovery recon, four tools:
+  - `subfinder_enum(domain)` — passive subdomain enumeration.
+  - `httpx_probe(targets)` — fast fingerprint (status, title, tech-detect, server, TLS).
+  - `katana_crawl(url)` — endpoint/URL crawling (JS + known files), bounded depth.
+  - `nuclei_scan(target, …)` — **targeted** templated scanning. It **refuses to run** unless you pass a
+    narrowing selector (`tags` / `severity` / `template_ids` / `templates`) — a full-template run is
+    impossible by design. `dos` templates are always force-excluded; rate-limit, concurrency and a hard
+    per-call timeout are bounded. Templates (~14k) are baked into the image at build time.
+  - Intended chain (in the worker prompt): `subfinder → httpx → katana → nuclei` (tags = detected tech).
+
+**Scope & authorization.** Neither tool has a target allowlist yet (intentional for testing); `scand`
+has a `SCAND_ALLOW` hook and `reconsd` a `RECON_ALLOW` hook. These are active tools — use them only
+against infrastructure you are authorized to assess, and promote the allowlists into a shared scope
+before any real engagement. Verified live on k3s v1.37.3: all four `reconsd` tools run (httpx fingerprint,
+katana crawl, nuclei targeted `-tags tech`) and the worker binds them.
+
 ## Caveats (read these)
 
 1. **kagent 1.0 needs Kubernetes >= 1.37.** Your k3s v1.35.5 is too old; `00-cluster.sh` recreates the cluster. The default

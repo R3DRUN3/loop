@@ -1,0 +1,30 @@
+# reconsd = the loopkit MCP code + ProjectDiscovery CLIs (subfinder, httpx, katana, nuclei).
+# Built in a Go stage so we don't chase release-asset URLs; static binaries copied into a slim
+# runtime. nuclei templates are primed in the final stage (same binary + HOME that run at scan
+# time, so no cross-stage path guessing and no fetch on pod startup).
+# GOTOOLCHAIN=auto lets `go install` download whatever Go version each tool's go.mod requires
+# (ProjectDiscovery tools bump this often), so this doesn't break on the next release.
+FROM golang:1.25-bookworm AS build
+ENV GOBIN=/out CGO_ENABLED=0 GOTOOLCHAIN=auto
+RUN mkdir -p /out \
+ && go install github.com/projectdiscovery/subfinder/v2/cmd/subfinder@latest \
+ && go install github.com/projectdiscovery/httpx/cmd/httpx@latest \
+ && go install github.com/projectdiscovery/katana/cmd/katana@latest \
+ && go install github.com/projectdiscovery/nuclei/v3/cmd/nuclei@latest
+
+FROM python:3.13-slim
+WORKDIR /srv
+ENV HOME=/root PYTHONUNBUFFERED=1
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
+COPY app/requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+# Copy the ProjectDiscovery binaries AFTER pip: the Python `httpx` package installs its own
+# /usr/local/bin/httpx console-script, which would otherwise shadow PD's httpx binary.
+COPY --from=build /out/subfinder /out/httpx /out/katana /out/nuclei /usr/local/bin/
+# Bake the nuclei templates into the image (needs network during build). Do NOT pass
+# -disable-update-check here: it suppresses the template-version resolution that -update-templates
+# needs, leaving the store empty. reconsd also re-checks and fetches at startup as a safety net.
+RUN nuclei -update-templates 2>&1 | tail -5 || true
+COPY app/loopkit ./loopkit
+CMD ["python", "-m", "loopkit.reconsd"]

@@ -1,0 +1,40 @@
+# reconsd: ProjectDiscovery recon MCP server (subfinder, httpx, katana, nuclei). A normal pod
+# (not a substrate actor), so it has full pod networking and can probe/scan any reachable host.
+# The worker calls it as an MCP tool (auto-allowed, like graphd/fetchd/scand) -- no EgressPolicy.
+# No raw sockets needed (all tools are userland HTTP/DNS), so no extra capabilities. See
+# app/loopkit/reconsd.py. NOTE: no target allowlist yet (testing); scope with RECON_ALLOW first.
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: reconsd, namespace: kagent}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: reconsd}}
+  template:
+    metadata: {labels: {app: reconsd}}
+    spec:
+      # Normal cluster DNS. (k3d-on-Tailscale patch applied by scripts/30-deploy.sh for FLAVOR=k3d.)
+      serviceAccountName: ${RECON_SERVICE_ACCOUNT}
+      containers:
+        - name: reconsd
+          image: ${RECON_IMAGE}
+          imagePullPolicy: ${IMAGE_PULL_POLICY}
+          command: ["python", "-m", "loopkit.reconsd"]
+          env:
+            - {name: PORT, value: "8080"}
+          ports: [{containerPort: 8080}]
+          readinessProbe: {httpGet: {path: /healthz, port: 8080}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: reconsd, namespace: kagent}
+spec:
+  selector: {app: reconsd}
+  ports: [{port: 8080, targetPort: 8080}]
+---
+apiVersion: api.kagent.dev/v1alpha3
+kind: RemoteMCPServer
+metadata: {name: reconsd, namespace: kagent}
+spec:
+  description: Recon (subfinder/httpx/katana/nuclei) on behalf of a sandboxed worker
+  protocol: STREAMABLE_HTTP
+  url: http://reconsd.kagent.svc.cluster.local:8080/mcp

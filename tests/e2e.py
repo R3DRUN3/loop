@@ -49,10 +49,11 @@ def contract_check():
     sys.path.insert(0, str(ROOT / "app"))
     import asyncio
 
-    from loopkit import fetchd, graphd, scand
+    from loopkit import fetchd, graphd, reconsd, scand
     served = {"graphd": {t.name for t in asyncio.run(graphd.mcp.list_tools())},
               "fetchd": {t.name for t in asyncio.run(fetchd.mcp.list_tools())},
-              "scand": {t.name for t in asyncio.run(scand.mcp.list_tools())}}
+              "scand": {t.name for t in asyncio.run(scand.mcp.list_tools())},
+              "reconsd": {t.name for t in asyncio.run(reconsd.mcp.list_tools())}}
     docs = list(yaml.safe_load_all((ROOT / "deploy/30-agents.yaml").read_text()))
     ok = True
     for d in docs:
