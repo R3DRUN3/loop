@@ -31,7 +31,7 @@ Prefer these tools over the worker's own shell for anything on the network.
 
 ## fetchd — reach any web host
 
-`app/loop/fetchd.py`, `deploy/25-fetchd.yaml`. Tools:
+`app/loopkit/fetchd.py`, `deploy/25-fetchd.yaml`. Tools:
 
 - `fetch_url(url, max_bytes)` — GET a URL.
 - `http_request(method, url, headers, body, max_bytes)` — arbitrary verb/headers/body.
@@ -44,14 +44,14 @@ Notes:
 
 ## scand — network scanning (nmap)
 
-`app/loop/scand.py`, `deploy/26-scand.yaml`. Adds `NET_RAW`/`NET_ADMIN` for SYN/UDP/OS-detection.
+`app/loopkit/scand.py`, `deploy/26-scand.yaml`. Adds `NET_RAW`/`NET_ADMIN` for SYN/UDP/OS-detection.
 
 - `port_scan(target, ports, scan_type)` — `scan_type` ∈ connect | syn | udp | ping | version.
 - `run_nmap(args)` — raw nmap arg string, tokenized with `shlex` and executed via argv (no shell).
 
 ## reconsd — ProjectDiscovery recon
 
-`app/loop/reconsd.py`, `deploy/27-reconsd.yaml`, built by `deploy/recon.Dockerfile`. Four tools:
+`app/loopkit/reconsd.py`, `deploy/27-reconsd.yaml`, built by `deploy/recon.Dockerfile`. Four tools:
 
 - `subfinder_enum(domain)` — passive subdomain enumeration.
 - `httpx_probe(targets)` — fast HTTP fingerprint: status, title, tech-detect, web server, TLS.
@@ -94,7 +94,7 @@ pattern above is.
 
 ## Adding your own tool server
 
-Copy `fetchd` as a template: a small MCP server (`app/loop/<name>.py`), a manifest with a
+Copy `fetchd` as a template: a small MCP server (`app/loopkit/<name>.py`), a manifest with a
 Deployment + Service + `RemoteMCPServer`, then add the server + its tool names to the worker in
 `deploy/30-agents.yaml` and wire the build into `scripts/30-deploy.sh`. See
 [extending.md](extending.md).

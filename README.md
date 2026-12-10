@@ -146,7 +146,7 @@ loop is a loop, not a single-purpose tool. Some things it already does or is bui
 ## Repository layout
 
 ```
-app/loop/     graphd, engine, agents' MCP tool servers (fetchd/scand/reconsd), store, a2a client
+app/loopkit/     graphd, engine, agents' MCP tool servers (fetchd/scand/reconsd), store, a2a client
 deploy/          numbered manifests (10 model → 50 demo target) + flavors/ overlays
 scripts/         00-cluster · 10-kagent · 20-model · 30-deploy · run-task
 tests/           e2e.py (graph + engine against a fake kagent), fake_kagent.py

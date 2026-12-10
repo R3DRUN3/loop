@@ -20,7 +20,7 @@ the model is swappable without code changes.
 
 ## Data model (graphd)
 
-graphd keeps three linked structures plus bookkeeping, all in SQLite (`app/loop/store.py`):
+graphd keeps three linked structures plus bookkeeping, all in SQLite (`app/loopkit/store.py`):
 
 - **Asset graph** — what exists. Entities are `kind:key` (e.g. `pod:payments/web-1`,
   `host:example.com`), deduplicated by the program, optionally parented. Asset kinds are free-form,

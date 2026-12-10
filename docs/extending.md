@@ -26,7 +26,7 @@ Examples of worker retargets:
 
 Use `fetchd` as the template (smallest example). Four steps:
 
-1. **MCP server** — `app/loop/<name>.py`. Define `mcp = MCPServer("<name>", …)`, decorate functions
+1. **MCP server** — `app/loopkit/<name>.py`. Define `mcp = MCPServer("<name>", …)`, decorate functions
    with `@mcp.tool()`, add a `/healthz` route, and serve with `mcp.streamable_http_app(...)` (copy
    `build_app()`/`main()` from `fetchd.py`). Validate inputs; return output as data; cap sizes and
    set timeouts. If it shells out, execute via argv — never a shell string.

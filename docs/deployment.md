@@ -87,7 +87,7 @@ IMAGE_REGISTRY=ghcr.io/you scripts/30-deploy.sh cloud     # or: openshift / kind
   always the substrate layer (see above).
 - **Scale workers:** `kubectl -n kagent set env deploy/loop-engine WORKERS=N` or edit
   `deploy/40-engine.yaml`.
-- **Iterate on code:** after editing `app/loop/*`, re-run `scripts/30-deploy.sh` — it rebuilds,
+- **Iterate on code:** after editing `app/loopkit/*`, re-run `scripts/30-deploy.sh` — it rebuilds,
   reloads and re-applies; kagent re-snapshots changed workloads automatically.
 - **kagent install Postgres race:** `10-kagent.sh` retries `kagent install` (idempotent) to absorb a
   cold-cluster "database system is shutting down" race.
