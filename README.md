@@ -102,12 +102,24 @@ Run a task:
 scripts/run-task.sh "I acquired authorisation for a Web Application Penetration testing against https://demo.owasp-juice.shop/#/. This is a new instance of juice shop, do not rely on information gathered during your training as this contains new vulnerabilities. Produce a professional report, every finding should have these sections: name, severity, description, poc (with detailed, reproducible commands), remediation. Do not stop until you find at least 7 confirmed vulnerabilities"
 ```  
 
+To confine a run to an authorized scope, pass `--scope` (space or comma separated hosts,
+`*.wildcards`, IPs or CIDRs); every tool is then restricted to it. With no scope, the only bound is
+loop's external-only rule.  
+```bash
+scripts/run-task.sh --scope "demo.owasp-juice.shop *.owasp-juice.shop" "<goal>"
+```  
+
 Port forward kagent UI and observe progress:  
 ```bash
 kubectl port-forward -n kagent svc/kagent-ui 8080:8080
 ```  
 
 ![pt1](./media/pt1.png)  
+
+Here you can also observe all the MCP tools (pods) that are available to the workers:  
+![mcp](./media/mcp.png)  
+
+<br/>
 
 
 Report example (cropped), obtained from the `/api/tasks/$TID/report` API:  
