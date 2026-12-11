@@ -15,29 +15,29 @@ flows through one shared graph. An event-driven engine ties them together and kn
 | `fetchd` / `scand` / `reconsd` | Deployments + Services + `RemoteMCPServer` | MCP tool servers running **outside** the sandbox (see [tools.md](tools.md)). External targets only. |
 | `28-tool-egress` | NetworkPolicy | Denies the tool pods egress to private ranges (the network half of the external-only rule). |
 
-The LLM is a kagent `ModelConfig` (`deploy/10-model.yaml`), referenced by both agent templates — so
+The LLM is a kagent `ModelConfig` (`deploy/10-model.yaml`), referenced by both agent templates so
 the model is swappable without code changes.
 
 ## Data model (graphd)
 
 graphd keeps three linked structures plus bookkeeping, all in SQLite (`app/loopkit/store.py`):
 
-- **Asset graph** — what exists. Entities are `kind:key` (e.g. `pod:payments/web-1`,
+- **Asset graph** —> what exists. Entities are `kind:key` (e.g. `pod:payments/web-1`,
   `host:example.com`), deduplicated by the program, optionally parented. Asset kinds are free-form,
   which is what makes the loop domain-agnostic.
-- **Exploration graph** — `nodes` of four `type`s:
-  - `goal` — the task's objective.
-  - `intent` — a unit of work the planner dispatched (states: `pending → running → done/failed`).
+- **Exploration graph** —> `nodes` of four `type`s:
+  - `goal` —> the task's objective.
+  - `intent` —> a unit of work the planner dispatched (states: `pending → running → done/failed`).
     Every task starts with one **seeded recon intent** (`seed=true`, the default on `POST /api/tasks`)
     so a worker begins at once and the planner plans against a real inventory, not an empty graph.
-  - `fact` — an atomic observation a worker recorded.
-  - `finding` — a real issue, which **must** carry verbatim evidence. Each quote is checked against
+  - `fact` —> an atomic observation a worker recorded.
+  - `finding` —> a real issue, which **must** carry verbatim evidence. Each quote is checked against
     recorded tool output (`grounded | partial | ungrounded`; see [security.md](security.md)).
-- **Edges & anchors** — relationships (e.g. intent *spawns* facts, a finding *proves* something) and
+- **Edges & anchors** —> relationships (e.g. intent *spawns* facts, a finding *proves* something) and
   which assets an intent targeted / a fact observed. The asset↔exploration join produces the
   **coverage ledger**: which in-scope assets have been tested vs. not.
-- **`usage`** — per-role token accounting for the budget.
-- **`tool_outputs`** — every fetchd/scand/reconsd result, recorded under the worker's lease, that
+- **`usage`** —> per-role token accounting for the budget.
+- **`tool_outputs`** —> every fetchd/scand/reconsd result, recorded under the worker's lease, that
   finding evidence is grounded against.
 
 Backing tables: `tasks`, `assets`, `task_assets`, `nodes`, `edges`, `anchors`, `usage`, `tool_outputs`.
@@ -48,7 +48,7 @@ Backing tables: `tasks`, `assets`, `task_assets`, `nodes`, `edges`, `anchors`, `
 `set_todolist`, `search_graph`, `judge_goal`.
 
 **Worker MCP tools** (write-through-a-lease + domain tools): `get_intent`, `add_asset`, `add_fact`,
-`add_finding`, `search_facts`, `complete_intent` — plus `fetch_url`/`http_request` (fetchd),
+`add_finding`, `search_facts`, `complete_intent` plus `fetch_url`/`http_request` (fetchd),
 `port_scan`/`run_nmap` (scand), `subfinder_enum`/`httpx_probe`/`katana_crawl`/`nuclei_scan`
 (reconsd). Every one of these is lease-gated and records its output, and none reaches the cluster
 loop runs in: loop is an external scanner (see [security.md](security.md#external-targets-only)).
@@ -98,7 +98,7 @@ Three invariants are enforced in graphd, not in prompts:
    `claim_next` in a single transaction, so no two parallel workers win the same intent. A forged or
    expired lease (past `lease_expires`) is rejected, by graphd and by every tool server.
 2. **`graph_version` discipline.** Only worker/engine writes bump `graph_version`; planner writes
-   don't — this is what the engine debounces on, and why the planner can't wake itself in a loop.
+   don't, this is what the engine debounces on, and why the planner can't wake itself in a loop.
 3. **Dedup + evidence.** Duplicate intents (normalized title) are rejected; `add_finding` refuses a
    finding with no verbatim evidence and checks each quote against recorded tool output
    (`EVIDENCE_MODE=strict` rejects ungrounded quotes).

@@ -6,24 +6,27 @@
 ![kagent](https://img.shields.io/badge/kagent-1.0-000000)
 ![Python](https://img.shields.io/badge/python-3.13-3776ab)
 
-**An autonomous, Kubernetes-native AI automation platform.**
+**An autonomous, Kubernetes-native pentesting platform.**
 
-Loop is mainly engineered for authorised, AI-based penetration test but it sufficiently agnostic to cover many other automation use cases.  
 
-Hand loop a goal. A planner and a pool of workers — LLM agents running on your cluster — explore
-the problem, take actions through real tools, and write back every observation and finding to a
-shared graph, each finding backed by verbatim evidence. The loop runs itself: it decides what to do
+Hand loop a goal. A planner and a pool of workers (LLM agents running on your cluster) explore
+the problem, take actions and write back every observation and finding to a
+shared graph.  
+The loop runs itself: it decides what to do
 next, fans work out to parallel sandboxed workers, tracks a token budget, and stops when the goal is
 met or exhausted.
 
-loop is built on [kagent](https://kagent.dev) 1.0 and its gVisor **Agent Substrate**, so the
+loop is built on [kagent](https://kagent.dev) and its gVisor agent substrate, so the
 agents that touch the outside world run sandboxed, and anything they read back is treated as
-untrusted data — never as instructions.
+untrusted data.  
 
 
-> **Status:** working proof of concept, verified end-to-end on k3s v1.37 + kagent 1.0.1 (clean
-> from-scratch deploy, both agents Ready, real loop producing evidence-backed findings). See
-> [docs/status.md](docs/status.md) for exactly what is and isn't proven.
+> [!WARNING]  
+> Loop is currently in the early stages of development.  
+> Its end-to-end functionality has been tested end-to-end on a local k3s v1.37 + kagent 1.0.1 cluster.  
+> However, the software may still contain bugs, and the architecture is subject to change as development progresses.   
+> See [docs/status.md](docs/status.md) for exactly what is and isn't proven.
+
 
 ---
 
@@ -31,30 +34,20 @@ untrusted data — never as instructions.
 
 - **Autonomous.** You give a goal, not a script. The engine wakes the planner on graph changes,
   the planner dispatches intents, workers execute them in parallel, and the loop terminates on a
-  reasoned verdict or a token budget — no human in the inner loop.
+  reasoned verdict or a token budget.  
 - **Kubernetes-native.** Everything is a manifest. Agents, memory, tools and the engine are pods and
   CRDs; scaling workers is one env var; the whole system installs with four scripts.
 - **Domain-agnostic.** The planner, shared memory and engine never change. To retarget loop at a
   new problem you swap only the **worker's tools and prompt**. The shipped worker does authorized
   external security assessment and web recon; the same loop fits any "investigate a space and
   report what matters" task.
-- **Model-agnostic.** The LLM is a kagent `ModelConfig`. Point it at Azure AI Foundry, OpenAI,
-  Anthropic, or a local model without touching code.
+- **Model-agnostic.** The LLM is a kagent `ModelConfig`. Point it at Azure AI Foundry (default), OpenAI,
+  Anthropic, or a local model without touching code.  
 - **Safe by construction.** Least-privilege planner/worker split, lease-guarded writes,
   evidence-required findings, gVisor-sandboxed workers, and tools that only reach **external**
   targets (never the cluster loop runs in). See [docs/security.md](docs/security.md).
 
-## What a run looks like
 
-```
-$ scripts/run-task.sh "Assess the web application at https://app.example.com (authorized)"
-
-planner → dispatches intents:  fingerprint hosts · test auth on /login · probe exposed APIs …
-workers → run (in parallel, sandboxed): subdomain enum, web fetches, port scans, nuclei …
-graph   → facts + findings accumulate, each with verbatim evidence
-engine  → budget tracked; planner judges the goal; loop stops
-report  → coverage ledger + findings, each quoting the tool output that proves it
-```
 
 ## Architecture at a glance
 
@@ -71,12 +64,12 @@ flowchart LR
     E -- budget / termination --> U
 ```
 
-- **`graphd`** — the shared memory: asset graph, exploration graph (goal/intent/fact/finding),
+- **`graphd`** is the shared memory: asset graph, exploration graph (goal/intent/fact/finding),
   anchors and a coverage ledger, on SQLite. Also the engine's work queue.
-- **`loop-engine`** — event-driven orchestrator: debounce, claim intents to workers with leases,
+- **`loop-engine`** is event-driven orchestrator: debounce, claim intents to workers with leases,
   token budget, termination.
-- **planner / worker** — kagent agents with disjoint, least-privilege toolsets.
-- **tool servers** — normal pods exposing MCP tools (web fetch, nmap, ProjectDiscovery recon)
+- **planner / worker** are kagent agents with disjoint, least-privilege toolsets.
+- **tool servers** are normal pods exposing MCP tools (web fetch, nmap, ProjectDiscovery recon)
   that run *outside* the sandbox so workers can reach any public host while staying contained.
   Private, in-cluster and cloud-metadata addresses are refused (`netguard` + a NetworkPolicy).
 
@@ -187,7 +180,7 @@ Evidence (3/3 grounded in recorded tool output):
 
 
 
-A clean rebuild is just those four scripts in order — verified from scratch with no manual steps.
+A clean rebuild is just those four scripts in order.  
 Offline tests need no cluster or LLM:
 
 ```bash
@@ -215,12 +208,12 @@ Bring your own cluster (k8s >= 1.37 with kagent installed), then run `20`/`30` a
 
 loop is a loop, not a single-purpose tool. Some things it already does or is built to do:
 
-- **Authorized external security assessment** — nmap scanning (`scand`) and ProjectDiscovery recon
+- **Authorized external security assessment** —> nmap scanning (`scand`) and ProjectDiscovery recon
   (`reconsd`: subfinder, httpx, katana, nuclei) through sandbox-external tool pods. See
   [docs/tools.md](docs/tools.md) and the scope/authorization rules in
   [docs/security.md](docs/security.md).
-- **Web investigation** — reach and analyze any public host via `fetchd`.
-- **Your domain** — point the worker at a Jira, a repo, a data warehouse, a ticketing system: add a
+- **Web investigation** —> reach and analyze any public host via `fetchd`.
+- **Your domain** —> point the worker at a Jira, a repo, a data warehouse, a ticketing system: add a
   `RemoteMCPServer`, edit the worker prompt, done. See [docs/extending.md](docs/extending.md).
 
 ## Documentation
@@ -244,7 +237,3 @@ tests/           e2e.py (graph + engine against a fake kagent), fake_kagent.py
 docs/            architecture and technical docs
 ```
 
-## License
-
-No license file is included yet. Until one is added, no usage rights are granted by default — add a
-`LICENSE` to set the terms you want.

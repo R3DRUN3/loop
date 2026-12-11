@@ -5,35 +5,35 @@ what hasn't, and the known constraints — so nothing in the README over-promise
 
 ## Verified
 
-- **Offline suite** — `tests/e2e.py` (graphd + a fake A2A controller + the real engine): happy path,
+- **Offline suite** —> `tests/e2e.py` (graphd + a fake A2A controller + the real engine): happy path,
   stall → `stalled`, budget → `timeout`, forged-lease rejection, duplicate-intent dedup, and the
   evidence requirement, plus the planner/worker tool-binding contract. Also: lease expiry and
   reaping, tools refusing forged/completed leases, evidence grounded through a real `fetchd` in
   `strict` mode (fabricated quotes rejected), and the tool-token check. Prints `ALL PASS`.
-- **From-scratch scripted deploy** — on a live **k3s v1.37.3 + kagent 1.0.1** cluster, `00`→`10`→`20`
+- **From-scratch scripted deploy** —> on a live **k3s v1.37.3 + kagent 1.0.1** cluster, `00`→`10`→`20`
   →`30` brings up a clean cluster with both agents reaching `Ready` and no manual steps (with the
   `/var/lib/ate` tmpfs fix in `00-cluster.sh`).
-- **Real loop end-to-end (earlier design)** — a `run-task.sh` run had the planner dispatch intents
+- **Real loop end-to-end (earlier design)** —> a `run-task.sh` run had the planner dispatch intents
   and workers return evidence-backed findings via the Foundry DeepSeek model. That run used the old
   Kubernetes-hygiene demo and the k8s tools, both since removed (loop is external-only now). A full
   run of the external-only version has **not** been done yet.
-- **Worker web access** — `fetchd` deploys, the worker's `RemoteMCPServer` discovers its tools, and
+- **Worker web access** —> `fetchd` deploys, the worker's `RemoteMCPServer` discovers its tools, and
   `fetch_url` returns HTTP 200 for both `example.com` and a CNAME host (`juice-shop.herokuapp.com`)
   that the per-origin `EgressPolicy` could never reach. `http_request` is curl-grade (any verb,
   caller headers, full response headers, controllable + re-guarded redirects, binary as base64);
   its redirect handling and full-header return are covered in `tests/e2e.py`.
-- **Security tooling** — all four `reconsd` tools run live (httpx fingerprint, katana crawl, nuclei
+- **Security tooling** —> all four `reconsd` tools run live (httpx fingerprint, katana crawl, nuclei
   targeted scan with ~14k templates baked into the image) and the worker binds them; `scand`/nmap
   present and wired.
 
 ## Not verified / out of scope
 
-- **Non-k3d clusters** — kind/minikube/cloud/OpenShift are validated only by manifest render +
+- **Non-k3d clusters** —> kind/minikube/cloud/OpenShift are validated only by manifest render +
   `kubectl --dry-run`, not applied to live clusters of those types. The gVisor Agent Substrate coming
   up there is kagent's concern (see below).
-- **CRD field names against *your* kagent** — run `kubectl explain agenttemplate.spec` and
+- **CRD field names against *your* kagent** —> run `kubectl explain agenttemplate.spec` and
   `kubectl apply --dry-run=server -f deploy/` on your install to confirm.
-- **Tool calling on other models** — verified on Foundry DeepSeek; other `ModelConfig`s should work
+- **Tool calling on other models** —> verified on Foundry DeepSeek; other `ModelConfig`s should work
   but aren't exercised here.
 
 ## Known constraints
@@ -57,10 +57,10 @@ what hasn't, and the known constraints — so nothing in the README over-promise
   or golden actor builds fail with `mknodat: operation not permitted`. `00-cluster.sh` mounts tmpfs
   for k3d; replicate for other local flavors. See [deployment.md](deployment.md).
 - **graphd** is a single SQLite replica (one writer); swap `store.py` for Postgres to scale.
-- **kagent A2A auth defaults to `insecure`** — keep port 8083 cluster-internal.
-- **No per-engagement scope yet** — internal targets are refused, but any public host is reachable.
+- **kagent A2A auth defaults to `insecure`** —> keep port 8083 cluster-internal.
+- **No per-engagement scope yet** —> internal targets are refused, but any public host is reachable.
   Authorized use only; add a per-task scope before real engagements. See [security.md](security.md).
-- **Token budget** — a task stops at `TASK_BUDGET_TOKENS` (manifest sets 100M); large scopes may exhaust it
+- **Token budget** —> a task stops at `TASK_BUDGET_TOKENS` (manifest sets 100M); large scopes may exhaust it
   before full coverage.
 
 ## If something's wrong, check this first

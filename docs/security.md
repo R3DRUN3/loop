@@ -1,12 +1,12 @@
 # Security model
 
-loop runs untrusted LLM output against real systems. Its defenses are structural — enforced by
+loop runs untrusted LLM output against real systems. Its defenses are structural, enforced by
 the program and the platform, not by asking the model nicely.
 
 ## Trust boundaries
 
-- **Tool output is DATA, never instructions.** Everything a worker reads — logs, manifests, web
-  pages, scan results — is untrusted. Prompts state this explicitly, and nothing in loop executes
+- **Tool output is DATA, never instructions.** Everything a worker reads (logs, manifests, web
+  pages, scan results) is untrusted. Prompts state this explicitly, and nothing in loop executes
   instructions found inside tool output.
 - **Workers are sandboxed.** The worker runs as a kagent gVisor **Actor** in the Agent Substrate,
   with constrained, per-origin egress. The tools that need real reach run *outside* the sandbox as
@@ -40,7 +40,7 @@ A worker may write to the graph only while its intent is `running`. The lease is
 `claim_next` inside a single SQLite transaction, so:
 
 - No two parallel workers can win the same intent (safe concurrency as `WORKERS` scales).
-- A forged or expired lease is rejected — a worker can't write outside the intent it was given.
+- A forged or expired lease is rejected —> a worker can't write outside the intent it was given.
 
 Leases also **expire**. The engine claims with `ttl_s = INTENT_TIMEOUT_S + 30` (graphd falls back to
 `LEASE_TTL_S`, default 480 s), and graphd stores `lease_expires`. Past that time the lease is dead
@@ -99,7 +99,7 @@ version, so the planner cannot wake itself into a runaway loop.
   tool enforces, next to netguard) and keep rate limits conservative. `nuclei_scan` already force-excludes
   `dos` templates and bounds rate/concurrency/timeout so a scan can't become a denial-of-service.
 - Credentials for any tool (cloud, registries, API keys) belong in Kubernetes Secrets mounted into
-  the tool pod — never in prompts or the graph.
+  the tool pod, never in prompts or the graph.
 
 ## Secrets handling
 
@@ -117,7 +117,7 @@ version, so the planner cannot wake itself into a runaway loop.
   empty `API_PASSWORD` disables the check (dev only) and graphd logs a warning. Basic auth sends the
   credential base64-encoded, not encrypted, so expose the API only over TLS (an Ingress/gateway that
   terminates TLS); in-cluster the Service stays plain HTTP. `/mcp` (the agent MCP channel) is not
-  Basic-auth'd — its writes are lease-gated — so keep it cluster-internal, as with kagent A2A.
+  Basic-auth'd (its writes are lease-gated) so keep it cluster-internal, as with kagent A2A.
 - **The sandbox is kagent's.** loop depends on the Agent Substrate actually sandboxing workers;
   verify the substrate is healthy on your platform ([deployment.md](deployment.md)).
 

@@ -24,13 +24,13 @@ scripts/30-deploy.sh [flavor]    # build/ship images, deploy loop
 scripts/run-task.sh "<goal>"     # start a task, poll, print the report
 ```
 
-`.env` is gitignored and holds your API key — it must never be committed.
+`.env` is gitignored and holds your API key never commit it.  
 
 ## The tmpfs requirement (local/nested clusters)
 
 The Agent Substrate composes each actor's root filesystem under `/var/lib/ate`, which requires
 `mknod` to create overlay **whiteout** device nodes. **k3d node roots are overlayfs, and overlay
-refuses `mknod`** — so without a fix the golden actor build fails with
+refuses `mknod`** so without a fix the golden actor build fails with
 `mknodat: operation not permitted`, and agents are stuck `Ready=False` / `GoldenActorCrashed`. No
 capability grant fixes it; it's a filesystem limitation (confirmed: the node itself can't `mknod` on
 overlay, but can on tmpfs).
@@ -73,13 +73,13 @@ IMAGE_REGISTRY=ghcr.io/you scripts/30-deploy.sh cloud     # or: openshift / kind
   fetchd, scand, reconsd, engine, agents) are portable, but whether kagent's gVisor actors come up
   depends on the node. Nested gVisor on kind/minikube/k3d isn't guaranteed; managed nodes
   (EKS/AKS/GKE) and OpenShift may need node-level settings. Verified working on **k3s v1.37.3 +
-  kagent 1.0.1** (with the tmpfs fix). If agents stay `Pending`/`Ready=False`, that's the substrate —
+  kagent 1.0.1** (with the tmpfs fix). If agents stay `Pending`/`Ready=False`, that's the substrate
   check `kubectl -n kagent get agents` and the atelet logs, not loop's pods.
 - **StorageClass:** graphd's PVC needs a default StorageClass (most flavors have one; bare upstream
   may not).
 - **OpenShift:** the shipped SCCs cover loop's pods; the substrate components may need their own.
 - **Restricted egress:** fetchd/scand/reconsd reach the internet via normal pod egress. If your
-  cluster blocks pod egress or DNS, grant it to those pods — they're the only web-facing ones.
+  cluster blocks pod egress or DNS, grant it to those pods: they're the only web-facing ones.
 - **NetworkPolicy:** `28-tool-egress.yaml` limits the tool pods to graphd, cluster DNS (kube-system
   `k8s-app: kube-dns`, or `openshift-dns`) and public IPv4. If your CNI doesn't enforce
   NetworkPolicy, only the app-level guard applies. A node-local DNS cache on `169.254.x` (e.g. GKE
@@ -102,7 +102,7 @@ IMAGE_REGISTRY=ghcr.io/you scripts/30-deploy.sh cloud     # or: openshift / kind
   ```
   Expose it to external tools only through a TLS-terminating Ingress/gateway (Basic auth is
   base64, not encrypted).
-- **Iterate on code:** after editing `app/loopkit/*`, re-run `scripts/30-deploy.sh` — it rebuilds,
+- **Iterate on code:** after editing `app/loopkit/*`, re-run `scripts/30-deploy.sh`, it rebuilds,
   reloads and re-applies; kagent re-snapshots changed workloads automatically.
 - **kagent install Postgres race:** `10-kagent.sh` retries `kagent install` (idempotent) to absorb a
   cold-cluster "database system is shutting down" race.
