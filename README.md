@@ -29,7 +29,7 @@ untrusted data.
 > [!WARNING]  
 > Loop is currently in the early stages of development.  
 > Its functionality has been tested end-to-end on a local k3s v1.37 + kagent 1.0.1 cluster.  
-> However, the software may still contain bugs, and the architecture is subject to change as development progresses.   
+> However, the software may still contain bugs, and the architecture might be subjected to change as development progresses.   
 > See [docs/status.md](docs/status.md) for exactly what is and isn't proven.
 
 
@@ -80,7 +80,9 @@ flowchart LR
 
 Full details in [docs/architecture.md](docs/architecture.md).
 
-## Quickstart (local, k3d)
+## Quickstart  
+
+You can test this right now on a local k3s cluster.  
 
 **Prerequisites:** `docker`, `k3d`, `kubectl`, the `kagent` CLI, `envsubst` (gettext), and a
 `python3` venv for the offline tests.  
@@ -90,13 +92,11 @@ Full details in [docs/architecture.md](docs/architecture.md).
 
 ```bash
 cp .env.example .env            # fill FOUNDRY_* (or your model), keep FLAVOR=k3d
-export FOUNDRY_API_KEY=...       # in your shell only, never commit it
 
 scripts/00-cluster.sh            # create k3d on k3s >= 1.37 (+ tmpfs for the substrate)
 scripts/10-kagent.sh             # install kagent + Agent Substrate
 scripts/20-model.sh              # ModelConfig + API-key Secret
 scripts/30-deploy.sh             # build images, load, deploy loop (= 30-deploy.sh k3d)
-
 ```  
 
 Run a task:  
