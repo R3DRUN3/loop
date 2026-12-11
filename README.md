@@ -4,9 +4,11 @@
 
 <br/>
 
-[![e2e](https://github.com/R3DRUN3/loop/actions/workflows/e2e.yml/badge.svg)](https://github.com/R3DRUN3/loop/actions/workflows/e2e.yml)
+[![e2e](https://github.com/R3DRUN3/loop/actions/workflows/e2e.yml/badge.svg)](https://github.com/R3DRUN3/loop/actions/workflows/e2e.yml) [![release](https://github.com/R3DRUN3/loop/actions/workflows/release.yml/badge.svg)](https://github.com/R3DRUN3/loop/actions/workflows/release.yml)
 [![Latest Release](https://img.shields.io/github/v/release/r3drun3/loop?logo=github)](https://github.com/r3drun3/loop/releases/latest)   
-[![License: Unlicense](https://img.shields.io/badge/license-Unlicense-blue.svg)](http://unlicense.org/)  ![Red Team Badge](https://img.shields.io/badge/Team-Red-red)  
+ ![Kubernetes](https://img.shields.io/badge/Kubernetes-%3E%3D1.37-326ce5) ![Red Team Badge](https://img.shields.io/badge/Team-Red-red)  [![License: Unlicense](https://img.shields.io/badge/license-Unlicense-blue.svg)](http://unlicense.org/)
+
+
  
 
 **An autonomous, Kubernetes-native pentesting platform.**
