@@ -14,10 +14,12 @@ what hasn't, and the known constraints, so nothing in the README over-promises.
 - **From-scratch scripted deploy**: on a live **k3s v1.37.3 + kagent 1.0.1** cluster, `00`→`10`→`20`
   →`30` brings up a clean cluster with both agents reaching `Ready` and no manual steps (with the
   `/var/lib/ate` tmpfs fix in `00-cluster.sh`).
-- **Real loop end-to-end (earlier design)**: a `run-task.sh` run had the planner dispatch intents
-  and workers return evidence-backed findings via the Foundry DeepSeek model. That run used the old
-  Kubernetes-hygiene demo and the k8s tools, both since removed (loop is external-only now). A full
-  run of the external-only version has **not** been done yet.
+- **Real loop end-to-end (external-only)**: on the live **k3s v1.37.3 + kagent 1.0.1** cluster, a
+  `run-task.sh` port-assessment of a scoped external host (`scanme.nmap.org`) ran the full cycle —
+  auto-seeded survey, the planner dispatching intents, workers running real `scand`/nmap scans
+  through the out-of-sandbox tool servers and writing facts back — and terminated on a reasoned
+  `judge_goal` verdict (`done`/`proven`) with the correct result. This supersedes the earlier run,
+  which used the since-removed Kubernetes-hygiene demo and k8s tools.
 - **Worker web access**: `fetchd` deploys, the worker's `RemoteMCPServer` discovers its tools, and
   `fetch_url` returns HTTP 200 for both `example.com` and a CNAME host (`juice-shop.herokuapp.com`)
   that the per-origin `EgressPolicy` could never reach. `http_request` is curl-grade (any verb,

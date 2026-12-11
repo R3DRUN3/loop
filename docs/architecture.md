@@ -109,7 +109,7 @@ Three invariants are enforced in graphd, not in prompts:
 
 | Var | Default | Meaning |
 |---|---|---|
-| `WORKERS` | `2` (manifest sets `4`) | Max intents run in parallel. |
+| `WORKERS` | `2` | Max intents run in parallel. |
 | `DEBOUNCE_S` | `3` | Quiet period before waking the planner after a graph change. |
 | `POLL_S` | `2` | Engine poll interval. |
 | `INTENT_TIMEOUT_S` | `420` | Per-intent worker timeout. Leases are claimed with a TTL of this + 30 s. |

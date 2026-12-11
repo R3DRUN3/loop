@@ -136,6 +136,13 @@ then add the server + its tool names to the worker in
 `deploy/30-agents.yaml` and wire the build into `scripts/30-deploy.sh`. See
 [extending.md](extending.md).
 
+**MCP client timeout.** kagent defaults the `RemoteMCPServer` client timeout to **30s**, which is
+shorter than a real scan — a filtered host makes nmap wait out every probe, and nuclei/katana runs
+are longer still — so a scan gets cancelled mid-run and the agent sees a false failure. Set
+`spec.timeout` on the `RemoteMCPServer` above the tool's own `timeout_s` and below the engine's
+`INTENT_TIMEOUT_S` (420s, so a genuinely hung scan is still lease-reaped). The shipped values are
+`fetchd: 90s`, `scand: 360s`, `reconsd: 360s`; give a new, slow tool server the same treatment.
+
 ## Scope & authorization
 
 scand and reconsd are active tools. The external-only rule keeps them off loop's own
