@@ -11,7 +11,7 @@
 
  
 
-**An autonomous, Kubernetes-native pentesting platform.**
+**An Autonomous, Kubernetes-native Offensive Security Framework.**
 
 
 Hand loop a goal. A planner and a pool of workers (LLM agents running on your cluster) explore
