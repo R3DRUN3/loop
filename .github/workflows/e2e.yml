@@ -1,0 +1,32 @@
+name: e2e
+
+# The offline suite (tests/e2e.py) exercises the engine AND graphd, store, fetchd,
+# netguard, the tool servers and the planner/worker tool-binding contract in
+# deploy/30-agents.yaml. So it runs for any change to that surface.  
+on:
+  push:
+    paths: &paths
+      - 'app/**'
+      - 'tests/**'
+      - 'deploy/30-agents.yaml'
+      - '.github/workflows/e2e.yml'
+  pull_request:
+    paths: *paths
+
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r app/requirements.txt pyyaml
+
+      - name: Run offline e2e suite
+        # e2e.py prints "ALL PASS" and exits 0 on success; exits 1 on the first failed check.
+        run: python tests/e2e.py
