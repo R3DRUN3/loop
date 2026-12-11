@@ -78,7 +78,10 @@ Full details in [docs/architecture.md](docs/architecture.md).
 ## Quickstart (local, k3d)
 
 **Prerequisites:** `docker`, `k3d`, `kubectl`, the `kagent` CLI, `envsubst` (gettext), and a
-`python3` venv for the offline tests.
+`python3` venv for the offline tests.  
+
+> [!TIP]  
+> First deployment from scratch will take several minutes, go touch grass in the meanwhile!  
 
 ```bash
 cp .env.example .env            # fill FOUNDRY_* (or your model), keep FLAVOR=k3d
