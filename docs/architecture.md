@@ -22,22 +22,22 @@ the model is swappable without code changes.
 
 graphd keeps three linked structures plus bookkeeping, all in SQLite (`app/loopkit/store.py`):
 
-- **Asset graph** —> what exists. Entities are `kind:key` (e.g. `pod:payments/web-1`,
+- **Asset graph**: what exists. Entities are `kind:key` (e.g. `pod:payments/web-1`,
   `host:example.com`), deduplicated by the program, optionally parented. Asset kinds are free-form,
   which is what makes the loop domain-agnostic.
-- **Exploration graph** —> `nodes` of four `type`s:
-  - `goal` —> the task's objective.
-  - `intent` —> a unit of work the planner dispatched (states: `pending → running → done/failed`).
+- **Exploration graph**: `nodes` of four `type`s:
+  - `goal`: the task's objective.
+  - `intent`: a unit of work the planner dispatched (states: `pending → running → done/failed`).
     Every task starts with one **seeded recon intent** (`seed=true`, the default on `POST /api/tasks`)
     so a worker begins at once and the planner plans against a real inventory, not an empty graph.
-  - `fact` —> an atomic observation a worker recorded.
-  - `finding` —> a real issue, which **must** carry verbatim evidence. Each quote is checked against
+  - `fact`: an atomic observation a worker recorded.
+  - `finding`: a real issue, which **must** carry verbatim evidence. Each quote is checked against
     recorded tool output (`grounded | partial | ungrounded`; see [security.md](security.md)).
-- **Edges & anchors** —> relationships (e.g. intent *spawns* facts, a finding *proves* something) and
+- **Edges & anchors**: relationships (e.g. intent *spawns* facts, a finding *proves* something) and
   which assets an intent targeted / a fact observed. The asset↔exploration join produces the
   **coverage ledger**: which in-scope assets have been tested vs. not.
-- **`usage`** —> per-role token accounting for the budget.
-- **`tool_outputs`** —> every fetchd/scand/reconsd result, recorded under the worker's lease, that
+- **`usage`**: per-role token accounting for the budget.
+- **`tool_outputs`**: every fetchd/scand/reconsd result, recorded under the worker's lease, that
   finding evidence is grounded against.
 
 Backing tables: `tasks`, `assets`, `task_assets`, `nodes`, `edges`, `anchors`, `usage`, `tool_outputs`.

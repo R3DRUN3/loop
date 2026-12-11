@@ -40,7 +40,7 @@ worker (gVisor, sandboxed)  --MCP, auto-allowed-->  tool pod (normal, full egres
 
 Each tool server is a **normal pod** (not a substrate actor), so it has ordinary pod networking and
 reaches any host (CNAMEs included) and raw TCP/UDP. It's named in the worker's `AgentTemplate`, so
-the worker→tool call is **auto-allowed** like `graphd` no `EgressPolicy`. The tool runs the action
+the worker→tool call is **auto-allowed** like `graphd`, no `EgressPolicy` needed. The tool runs the action
 from outside the sandbox and returns output as **DATA**, which is exactly loop's untrusted-output
 boundary. Sandbox intact, arbitrary reach, no egress juggling.
 
@@ -51,12 +51,12 @@ Every tool on these servers takes the worker's **`lease`** as its first argument
 forged leases get nothing, then records the output under it, which is what finding evidence is
 grounded against. See [security.md](security.md#evidence-required-findings).
 
-## fetchd — reach any web host
+## fetchd: reach any web host
 
 `app/loopkit/fetchd.py`, `deploy/25-fetchd.yaml`. Tools:
 
-- `fetch_url(url, max_bytes)` —> GET a URL (follows up to 5 redirects).
-- `http_request(method, url, headers, body, max_bytes, follow_redirects, max_redirects)` —> the
+- `fetch_url(url, max_bytes)`: GET a URL (follows up to 5 redirects).
+- `http_request(method, url, headers, body, max_bytes, follow_redirects, max_redirects)`: the
   worker's curl: any verb, caller-supplied headers (Cookie/Authorization/Origin/...), a raw body,
   and redirect handling **off by default** so a 301/302 is returned rather than chased.
 
@@ -72,25 +72,25 @@ Notes:
 - Not curl-complete: no client certs, proxies, HTTP/2 prior-knowledge or raw request lines. If you
   need those, add a curl-subprocess tool (see the fetchd pattern) rather than widening this one.
 
-## scand — network scanning (nmap)
+## scand: network scanning (nmap)
 
 `app/loopkit/scand.py`, `deploy/26-scand.yaml`. Adds `NET_RAW`/`NET_ADMIN` for SYN/UDP/OS-detection.
 
-- `port_scan(target, ports, scan_type)` —> `scan_type` ∈ connect | syn | udp | ping | version.
-- `run_nmap(args)` —> raw nmap arg string, tokenized with `shlex` and executed via argv (no shell).
+- `port_scan(target, ports, scan_type)`: `scan_type` ∈ connect | syn | udp | ping | version.
+- `run_nmap(args)`: raw nmap arg string, tokenized with `shlex` and executed via argv (no shell).
   Its targets are found and checked like any other; options that touch pod files (`-iL`, `-oN`/`-oX`/…,
   `--datadir`, …) or send traffic elsewhere (`-iR`, `-b`, `--proxies`) are refused, `--script` takes
   script names/categories only, and abbreviated long options must be spelled out. Targets are
   hostnames, IPs or CIDRs (no `10.0.0.1-50` ranges).
 
-## reconsd — ProjectDiscovery recon
+## reconsd: ProjectDiscovery recon
 
 `app/loopkit/reconsd.py`, `deploy/27-reconsd.yaml`, built by `deploy/recon.Dockerfile`. Four tools:
 
-- `subfinder_enum(domain)` —> passive subdomain enumeration.
-- `httpx_probe(targets)` —> fast HTTP fingerprint: status, title, tech-detect, web server, TLS.
-- `katana_crawl(url)` —> crawl for endpoints/URLs (JS + known files), bounded depth, standard crawler.
-- `nuclei_scan(target, …)` —> **targeted** templated scanning.
+- `subfinder_enum(domain)`: passive subdomain enumeration.
+- `httpx_probe(targets)`: fast HTTP fingerprint: status, title, tech-detect, web server, TLS.
+- `katana_crawl(url)`: crawl for endpoints/URLs (JS + known files), bounded depth, standard crawler.
+- `nuclei_scan(target, …)`: **targeted** templated scanning.
 
 Intended chain (encoded in the worker prompt): `subfinder → httpx → katana → nuclei`, passing the
 detected technology as nuclei `tags`.

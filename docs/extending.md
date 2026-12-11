@@ -8,8 +8,8 @@ new domain needs new capabilities, add a tool server.
 
 Edit `deploy/30-agents.yaml` → `loop-worker`:
 
-1. **`systemPrompt`** — describe the domain, the tools, and what a good finding looks like.
-2. **`tools:`** — bind the `RemoteMCPServer`(s) the worker should use (keep the `graphd` write tools).
+1. **`systemPrompt`**: describe the domain, the tools, and what a good finding looks like.
+2. **`tools:`**: bind the `RemoteMCPServer`(s) the worker should use (keep the `graphd` write tools).
 
 The planner, graphd and engine stay identical. Asset kinds are free-form `kind:key`, so a new domain
 just uses new kinds (`ticket:PROJ-123`, `repo:org/name`, `table:warehouse.events`) with no schema
@@ -17,27 +17,27 @@ change.
 
 Examples of worker retargets:
 
-- **Issue triage** — a Jira/Linear `RemoteMCPServer`; intents enumerate and classify issues; findings
+- **Issue triage**: a Jira/Linear `RemoteMCPServer`; intents enumerate and classify issues; findings
   are mislabeled/stale/duplicate tickets with the issue text as evidence.
-- **Code/repo audit** — a Git or code-search MCP server; findings cite file:line.
-- **Data quality** — a warehouse MCP server; facts are row counts/schema, findings are anomalies.
+- **Code/repo audit**: a Git or code-search MCP server; findings cite file:line.
+- **Data quality**: a warehouse MCP server; facts are row counts/schema, findings are anomalies.
 
 ## Add a tool server
 
 Use `fetchd` as the template (smallest example). Four steps:
 
-1. **MCP server** —> `app/loopkit/<name>.py`. Define `mcp = MCPServer("<name>", …)`, decorate functions
+1. **MCP server**: `app/loopkit/<name>.py`. Define `mcp = MCPServer("<name>", …)`, decorate functions
    with `@mcp.tool()`, add a `/healthz` route, and serve with `mcp.streamable_http_app(...)` (copy
    `build_app()`/`main()` from `fetchd.py`). Validate inputs; return output as data; cap sizes and
    set timeouts. If it shells out, execute via argv, never a shell string. If it touches the
    network, pass every target through `netguard.check_target` and wrap tools with `@leased`.
-2. **Image** (only if it needs extra binaries) —> a Dockerfile like `deploy/scand.Dockerfile` or
+2. **Image** (only if it needs extra binaries): a Dockerfile like `deploy/scand.Dockerfile` or
    `deploy/recon.Dockerfile`. Otherwise reuse `loop:dev` and just set the `command`.
-3. **Manifest** —> `deploy/NN-<name>.yaml` with a Deployment + Service + `RemoteMCPServer` (copy
+3. **Manifest**: `deploy/NN-<name>.yaml` with a Deployment + Service + `RemoteMCPServer` (copy
    `25-fetchd.yaml`), including the `loop-role: tool` pod label so `28-tool-egress.yaml` applies.
    Add `NET_RAW`/`NET_ADMIN` only if it needs raw sockets. Parameterize the image
    with `${…}` for `envsubst`.
-4. **Wire it in** —> add the server + tool names to `loop-worker` in `30-agents.yaml`; add the build +
+4. **Wire it in**: add the server + tool names to `loop-worker` in `30-agents.yaml`; add the build +
    `envsubst` + rollout in `scripts/30-deploy.sh`; add the server to the `served` map in
    `tests/e2e.py` so the tool-binding contract covers it.
 

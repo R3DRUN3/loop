@@ -88,7 +88,7 @@ Full details in [docs/architecture.md](docs/architecture.md).
 
 ```bash
 cp .env.example .env            # fill FOUNDRY_* (or your model), keep FLAVOR=k3d
-export FOUNDRY_API_KEY=...       # in your shell only — never commit it
+export FOUNDRY_API_KEY=...       # in your shell only, never commit it
 
 scripts/00-cluster.sh            # create k3d on k3s >= 1.37 (+ tmpfs for the substrate)
 scripts/10-kagent.sh             # install kagent + Agent Substrate
@@ -99,10 +99,10 @@ scripts/30-deploy.sh             # build images, load, deploy loop (= 30-deploy.
 
 Run a task:  
 ```bash
-scripts/run-task.sh "I acuired auhtorisation for a Web Application Penetration testing against https://demo.owasp-juice.shop/#/. This is a new istance of juice shop, do not rely on information gathered during your training as this contains new vulnerabilities. Produce a professional report, every finding should have these sessions: name, severity, description, poc (with detailed, reproducible commands), remediation. Do not stop untill you find at least 7 confirmed vulnerabilities"
+scripts/run-task.sh "I acquired authorisation for a Web Application Penetration testing against https://demo.owasp-juice.shop/#/. This is a new instance of juice shop, do not rely on information gathered during your training as this contains new vulnerabilities. Produce a professional report, every finding should have these sections: name, severity, description, poc (with detailed, reproducible commands), remediation. Do not stop until you find at least 7 confirmed vulnerabilities"
 ```  
 
-Port forward kagent UI and observe progres:  
+Port forward kagent UI and observe progress:  
 ```bash
 kubectl port-forward -n kagent svc/kagent-ui 8080:8080
 ```  
@@ -225,12 +225,12 @@ Bring your own cluster (k8s >= 1.37 with kagent installed), then run `20`/`30` a
 
 loop is a loop, not a single-purpose tool. Some things it already does or is built to do:
 
-- **Authorized external security assessment** —> nmap scanning (`scand`) and ProjectDiscovery recon
+- **Authorized external security assessment**: nmap scanning (`scand`) and ProjectDiscovery recon
   (`reconsd`: subfinder, httpx, katana, nuclei) through sandbox-external tool pods. See
   [docs/tools.md](docs/tools.md) and the scope/authorization rules in
   [docs/security.md](docs/security.md).
-- **Web investigation** —> reach and analyze any public host via `fetchd`.
-- **Your domain** —> point the worker at a Jira, a repo, a data warehouse, a ticketing system: add a
+- **Web investigation**: reach and analyze any public host via `fetchd`.
+- **Your domain**: point the worker at a Jira, a repo, a data warehouse, a ticketing system: add a
   `RemoteMCPServer`, edit the worker prompt, done. See [docs/extending.md](docs/extending.md).
 
 ## Documentation

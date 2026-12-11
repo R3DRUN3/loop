@@ -24,7 +24,7 @@ scripts/30-deploy.sh [flavor]    # build/ship images, deploy loop
 scripts/run-task.sh "<goal>"     # start a task, poll, print the report
 ```
 
-`.env` is gitignored and holds your API key never commit it.  
+`.env` is gitignored and holds your API key; never commit it.  
 
 ## The tmpfs requirement (local/nested clusters)
 

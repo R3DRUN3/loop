@@ -40,7 +40,7 @@ A worker may write to the graph only while its intent is `running`. The lease is
 `claim_next` inside a single SQLite transaction, so:
 
 - No two parallel workers can win the same intent (safe concurrency as `WORKERS` scales).
-- A forged or expired lease is rejected —> a worker can't write outside the intent it was given.
+- A forged or expired lease is rejected, so a worker can't write outside the intent it was given.
 
 Leases also **expire**. The engine claims with `ttl_s = INTENT_TIMEOUT_S + 30` (graphd falls back to
 `LEASE_TTL_S`, default 480 s), and graphd stores `lease_expires`. Past that time the lease is dead
