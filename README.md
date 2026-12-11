@@ -4,7 +4,8 @@
 
 <br/>
 
-[![e2e](https://github.com/R3DRUN3/loop/actions/workflows/e2e.yml/badge.svg)](https://github.com/R3DRUN3/loop/actions/workflows/e2e.yml) [![Latest Release](https://img.shields.io/github/v/release/r3drun3/loop?logo=github)](https://github.com/R3DRUN3/loop/tags)   
+[![e2e](https://github.com/R3DRUN3/loop/actions/workflows/e2e.yml/badge.svg)](https://github.com/R3DRUN3/loop/actions/workflows/e2e.yml)
+[![Latest Release](https://img.shields.io/github/v/release/r3drun3/loop?logo=github)](https://github.com/r3drun3/loop/releases/latest)   
 [![License: Unlicense](https://img.shields.io/badge/license-Unlicense-blue.svg)](http://unlicense.org/)  ![Red Team Badge](https://img.shields.io/badge/Team-Red-red)  
  
 
