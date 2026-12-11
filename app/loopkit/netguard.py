@@ -157,6 +157,13 @@ def parse(target: str) -> tuple[str, object]:
         t, port = t.rsplit(":", 1)
         if not port.isdigit():
             raise ValueError(f"invalid port in target {target!r}")
+        # the host part may be a bare IP (e.g. 8.8.8.8:443); classify it as such rather than
+        # falling through to _HOST_RE, which requires a letter and would reject it (bracketed
+        # [v6]:port is already unwrapped above).
+        try:
+            return "ip", ipaddress.ip_address(t)
+        except ValueError:
+            pass
     if not _HOST_RE.match(t):
         raise ValueError(f"invalid target {target!r}: expected a hostname, IP, CIDR or URL "
                          "(IP ranges like 10.0.0.1-50 are not supported; use a CIDR)")

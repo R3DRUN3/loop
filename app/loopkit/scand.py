@@ -58,9 +58,24 @@ _BLOCKED_OPTS = {
 _SCRIPT_RE = re.compile(r"^[A-Za-z0-9_,*() -]+$")  # NSE names/categories/expressions; no paths, no URLs
 
 
+def _has_port(target: str) -> bool:
+    """True if `target` carries a ':port' suffix. nmap takes a bare host/IP/CIDR -- ports go via
+    -p -- so a port in the target would reach nmap as part of the hostname and fail to resolve."""
+    t = target.strip()
+    if t.startswith("[") and "]" in t:          # [v6]:port
+        return ":" in t[t.index("]") + 1:]
+    if "/" in t:                                 # CIDR: no port
+        return False
+    # a bare IPv6 literal has >= 2 colons; exactly one colon with a numeric tail is host/IPv4 + port
+    return t.count(":") == 1 and t.rsplit(":", 1)[1].isdigit()
+
+
 def _check_target(target: str) -> None:
     if not target or any(c in target for c in " \t\n;|&`$<>()"):
         raise ValueError("invalid target")
+    if _has_port(target):
+        raise ValueError(f"nmap targets carry no port: drop the ':port' from {target!r} and pass "
+                         "ports via the `ports` argument (port_scan) or -p (run_nmap)")
     netguard.check_target(target)
 
 

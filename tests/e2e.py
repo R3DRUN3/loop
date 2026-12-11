@@ -2,6 +2,7 @@
 
 Run:  python tests/e2e.py
 """
+import ipaddress
 import json
 import os
 import re
@@ -127,10 +128,14 @@ def netguard_checks():
            "printer.local"]
     leaked = [t for t in bad if not refused(netguard.check_target, t)]
     check(not leaked, f"netguard refuses private/loopback/metadata/CGNAT/ranges ({leaked or 'ok'})")
-    good = ["8.8.8.8", "1.1.1.0/28", "https://8.8.8.8/dns-query", "[2606:4700:4700::1111]:443",
+    good = ["8.8.8.8", "8.8.8.8:443", "1.1.1.0/28", "https://8.8.8.8/dns-query", "[2606:4700:4700::1111]:443",
             "unresolvable-host.invalid"]
     blocked = [t for t in good if refused(netguard.check_target, t)]
     check(not blocked, f"netguard allows public IPs/CIDRs and lenient unresolved names ({blocked or 'ok'})")
+    # regression: a bare IP with a port must classify as an IP, not fall through to the hostname
+    # path (which requires a letter) and get rejected as "expected a hostname".
+    check(netguard.parse("8.8.8.8:443") == ("ip", ipaddress.ip_address("8.8.8.8")),
+          "an IP with a port classifies as an IP (not rejected as a bad hostname)")
     check(refused(netguard.check_target, "unresolvable-host.invalid", True),
           "fetchd-style strict resolution refuses a name that doesn't resolve")
     # per-task scope (opt-in): when active, a target must also match the allowlist; outside the
@@ -173,6 +178,17 @@ def netguard_checks():
     check(not ok, f"run_nmap accepts normal scans of public targets ({ok or 'ok'})")
     check(scand._nmap_targets("-p 80 --top-ports 10 -e eth0 8.8.8.8 1.1.1.1".split()) == ["8.8.8.8", "1.1.1.1"],
           "run_nmap finds the positional targets, not option values")
+    # nmap can't use a ':port' target (ports go via -p); reject it with guidance rather than letting
+    # nmap fail to resolve "host:port". The idle-scan zombie's probe port is stripped before the
+    # check, so '-sI zombie:port' stays valid.
+    port_targets = ["8.8.8.8:443", "example.com:8443", "[2606:4700:4700::1111]:443"]
+    leaked = [t for t in port_targets if not refused(scand._check_target, t)]
+    bare_ok = [t for t in ("8.8.8.8", "example.com", "8.8.8.0/24", "2606:4700:4700::1111", "[2606:4700:4700::1111]")
+               if refused(scand._check_target, t)]
+    check(not leaked and not bare_ok,
+          f"scand rejects ':port' targets and keeps bare host/IP/CIDR (leaked={leaked or 'ok'} bare={bare_ok or 'ok'})")
+    check(not refused(lambda: [scand._check_target(t) for t in scand._nmap_targets("-sI 8.8.4.4:80 8.8.8.8".split())]),
+          "run_nmap keeps the idle-scan zombie's probe port (stripped before the target check)")
 
 
 def store_unit_checks():
