@@ -9,7 +9,6 @@ on:
       - 'app/**'
       - 'tests/**'
       - 'deploy/30-agents.yaml'
-      - '.github/workflows/e2e.yml'
   pull_request:
     paths: *paths
 
