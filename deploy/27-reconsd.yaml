@@ -42,3 +42,7 @@ spec:
   description: Recon (subfinder/httpx/katana/nuclei) on behalf of a sandboxed worker
   protocol: STREAMABLE_HTTP
   url: http://reconsd.kagent.svc.cluster.local:8080/mcp
+  # kagent defaults the MCP client timeout to 30s, but recon tools (nuclei/katana/subfinder) default
+  # to timeout_s up to 300. Raise it above that, under the engine's INTENT_TIMEOUT_S (420s) so a
+  # hung scan is still reaped; else kagent cancels mid-scan and the agent sees a false failure.
+  timeout: 360s

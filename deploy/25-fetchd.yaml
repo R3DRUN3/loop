@@ -42,3 +42,6 @@ spec:
   description: Fetch web URLs on behalf of a sandboxed worker
   protocol: STREAMABLE_HTTP
   url: http://fetchd.kagent.svc.cluster.local:8080/mcp
+  # kagent defaults the MCP client timeout to 30s; a fetch (incl. redirects, FETCHD_TIMEOUT_S=30)
+  # can exceed that. Keep it under the engine's INTENT_TIMEOUT_S (420s) so a hung tool is reaped.
+  timeout: 90s

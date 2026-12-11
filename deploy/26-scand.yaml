@@ -45,3 +45,8 @@ spec:
   description: Run nmap network scans on behalf of a sandboxed worker
   protocol: STREAMABLE_HTTP
   url: http://scand.kagent.svc.cluster.local:8080/mcp
+  # kagent defaults the MCP client timeout to 30s, but nmap tools default to timeout_s=300 (a
+  # filtered host waits out every probe). Raise it above that, under the engine's INTENT_TIMEOUT_S
+  # (420s) so a genuinely hung scan is still reaped; else kagent cancels mid-scan and the agent
+  # retries smaller ranges needlessly.
+  timeout: 360s

@@ -16,7 +16,7 @@ spec:
           env:
             - {name: GRAPHD_URL, value: "http://graphd.kagent.svc.cluster.local:8080"}
             - {name: KAGENT_URL, value: "http://kagent-controller.kagent.svc.cluster.local:8083"}
-            - {name: WORKERS, value: "4"}   # max intents run in parallel (one kagent actor each)
+            - {name: WORKERS, value: "2"}   # max intents run in parallel (one kagent actor each)
             - {name: TASK_BUDGET_TOKENS, value: "100000000"}   # 100M: recon on a reasoning model is token-hungry
             - name: API_USER        # control-API HTTP Basic auth (scripts/30-deploy.sh creates it)
               valueFrom: {secretKeyRef: {name: loop-api-auth, key: user}}
