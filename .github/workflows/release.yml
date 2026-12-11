@@ -1,0 +1,32 @@
+name: release
+
+# Fires when a version tag (v*, e.g. v0.1.0) is pushed. It first runs the full offline
+# e2e suite (by reusing e2e.yml) and only creates the GitHub Release if that suite passes,
+# so no release is ever cut from a tree that fails its tests.
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write   # required for the release job to create a GitHub Release
+
+jobs:
+  # Reuse the exact same offline suite the branch/PR CI runs, pinned to the tagged commit.
+  test:
+    uses: ./.github/workflows/e2e.yml
+
+  release:
+    needs: test     # gate: only release when the e2e suite succeeds
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # full history so release notes can diff against the previous tag
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # github.ref_name is the pushed tag (e.g. v0.1.0). --generate-notes builds notes from
+        # merged PRs/commits since the previous tag; --verify-tag refuses if the tag is missing.
+        run: gh release create "${{ github.ref_name }}" --title "${{ github.ref_name }}" --generate-notes --verify-tag

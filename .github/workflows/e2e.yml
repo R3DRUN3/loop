@@ -5,12 +5,14 @@ name: e2e
 # deploy/30-agents.yaml. So it runs for any change to that surface.  
 on:
   push:
+    branches: ['**']   # branch pushes only; a tag push must not fire this (release.yml calls it)
     paths: &paths
       - 'app/**'
       - 'tests/**'
       - 'deploy/30-agents.yaml'
   pull_request:
     paths: *paths
+  workflow_call: {}    # lets release.yml reuse this suite as a gating job
 
 jobs:
   e2e:
