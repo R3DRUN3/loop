@@ -1,10 +1,12 @@
 # loop
 
-<img src="media/logo.png" width="300" alt="loop logo">  
+<img src="media/logo.png" width="300" alt="loop logo">   
 
- ![Kubernetes](https://img.shields.io/badge/Kubernetes-%3E%3D1.37-326ce5)
-![kagent](https://img.shields.io/badge/kagent-1.0-000000)
-![Python](https://img.shields.io/badge/python-3.13-3776ab)
+<br/>
+
+[![e2e](https://github.com/R3DRUN3/loop/actions/workflows/e2e.yml/badge.svg)](https://github.com/R3DRUN3/loop/actions/workflows/e2e.yml) [![Latest Release](https://img.shields.io/github/v/release/r3drun3/loop?logo=github)](https://github.com/R3DRUN3/loop/tags)   
+[![License: Unlicense](https://img.shields.io/badge/license-Unlicense-blue.svg)](http://unlicense.org/)  ![Red Team Badge](https://img.shields.io/badge/Team-Red-red)  
+ 
 
 **An autonomous, Kubernetes-native pentesting platform.**
 
