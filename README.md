@@ -1,6 +1,6 @@
 # loop
 
-<img src="media/logo.png" width="400" alt="loop logo">  
+<img src="media/logo.png" width="300" alt="loop logo">  
 
  ![Kubernetes](https://img.shields.io/badge/Kubernetes-%3E%3D1.37-326ce5)
 ![kagent](https://img.shields.io/badge/kagent-1.0-000000)
