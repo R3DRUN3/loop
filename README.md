@@ -13,6 +13,8 @@
 
 **An Autonomous, Kubernetes-native Offensive Security Framework.**
 
+<br/>
+
 
 Hand loop a goal. A planner and a pool of workers (LLM agents running on your cluster) explore
 the problem, take actions and write back every observation and finding to a
