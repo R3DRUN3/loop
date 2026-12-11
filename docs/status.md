@@ -9,7 +9,8 @@ what hasn't, and the known constraints, so nothing in the README over-promises.
   stall → `stalled`, budget → `timeout`, forged-lease rejection, duplicate-intent dedup, and the
   evidence requirement, plus the planner/worker tool-binding contract. Also: lease expiry and
   reaping, tools refusing forged/completed leases, evidence grounded through a real `fetchd` in
-  `strict` mode (fabricated quotes rejected), and the tool-token check. Prints `ALL PASS`.
+  `strict` mode (fabricated quotes rejected), the tool-token check, and the opt-in per-task scope
+  (allowlist matching, storage, and that it travels with the lease check). Prints `ALL PASS`.
 - **From-scratch scripted deploy**: on a live **k3s v1.37.3 + kagent 1.0.1** cluster, `00`→`10`→`20`
   →`30` brings up a clean cluster with both agents reaching `Ready` and no manual steps (with the
   `/var/lib/ate` tmpfs fix in `00-cluster.sh`).
@@ -58,8 +59,9 @@ what hasn't, and the known constraints, so nothing in the README over-promises.
   for k3d; replicate for other local flavors. See [deployment.md](deployment.md).
 - **graphd** is a single SQLite replica (one writer); swap `store.py` for Postgres to scale.
 - **kagent A2A auth defaults to `insecure`**: keep port 8083 cluster-internal.
-- **No per-engagement scope yet**: internal targets are refused, but any public host is reachable.
-  Authorized use only; add a per-task scope before real engagements. See [security.md](security.md).
+- **Per-task scope is opt-in**: internal targets are always refused, and a task created with
+  `targets` is also restricted to that authorized allowlist. With no `targets` any public host is
+  reachable, so authorized use is still on you. See [security.md](security.md).
 - **Token budget**: a task stops at `TASK_BUDGET_TOKENS` (manifest sets 100M); large scopes may exhaust it
   before full coverage.
 

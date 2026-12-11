@@ -222,7 +222,8 @@ async def tasks(req: Request):
         if not b.get("goal"):
             return _j({"error": "goal required"}, 400)
         return _j(STORE.create_task(b["goal"], b.get("brief", ""), b.get("scope", "default"),
-                                    b.get("seed_assets"), b.get("seed", True), b.get("seed_intent")))
+                                    b.get("seed_assets"), b.get("seed", True), b.get("seed_intent"),
+                                    b.get("targets")))
     return _j(STORE.list_tasks(req.query_params.get("status")))
 
 

@@ -16,9 +16,19 @@ Two layers:
 There is no allowlist for internal targets: loop only assesses external, authorized services.
 LOOP_ALLOW_PRIVATE=1 turns the check off entirely, for the offline tests only (FETCHD_ALLOW_PRIVATE=1
 is accepted as a legacy alias).
+
+Per-task scope (opt-in)
+-----------------------
+On top of the external-only rule, a task may carry an *authorized target allowlist*. When a tool runs
+under a scoped task, toolgate wraps the call in `netguard.scope([...])` and every target must also
+match one of the allowed entries (hostnames, `*.wildcards`, IPs or CIDRs). This is independent of the
+external-only rule and of LOOP_ALLOW_PRIVATE. The default is no scope: an empty/absent allowlist
+restricts nothing, so unscoped tasks behave exactly as before.
 """
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import ipaddress
 import os
 import re
@@ -42,10 +52,71 @@ _HOST_RE = re.compile(r"^(?=.{1,253}$)(?=.*[A-Za-z])[A-Za-z0-9_](?:[A-Za-z0-9_.-
 _INTERNAL_SUFFIXES = (".local", ".localhost", ".internal", ".intranet", ".lan", ".home.arpa", ".svc",
                       ".cluster.local", ".in-addr.arpa", ".ip6.arpa")
 _HINT = "loop only reaches public, external targets; do not try to reach it another way."
+_HINT_SCOPE = "this task is restricted to its authorized target list; do not try to reach it another way."
+
+# The active per-task scope: a tuple of parsed allowlist entries, or None for "no restriction".
+_scope: contextvars.ContextVar[tuple | None] = contextvars.ContextVar("loop_scope", default=None)
 
 
 def allow_private() -> bool:
     return os.environ.get("LOOP_ALLOW_PRIVATE") == "1" or os.environ.get("FETCHD_ALLOW_PRIVATE") == "1"
+
+
+def parse_scope_entry(entry: str) -> tuple[str, object]:
+    """Parse one allowlist entry: a hostname, a '*.host' wildcard, an IP or a CIDR.
+    Returns ('wild', suffix) | ('host', name) | ('ip', address) | ('net', network).
+    Raises ValueError on anything else, so a bad scope is rejected when the task is created."""
+    s = (entry or "").strip()
+    if not s:
+        raise ValueError("empty scope entry")
+    if s.startswith("*."):
+        kind, v = parse(s[2:])
+        if kind != "host":
+            raise ValueError(f"invalid scope {entry!r}: '*.' must be followed by a hostname")
+        return "wild", str(v).lower()
+    kind, v = parse(s)
+    return (kind, str(v).lower()) if kind == "host" else (kind, v)
+
+
+def compile_scope(targets: list[str] | None) -> tuple:
+    """Validate and normalize an allowlist. Empty/None -> () (no restriction)."""
+    return tuple(parse_scope_entry(t) for t in targets) if targets else ()
+
+
+@contextlib.contextmanager
+def scope(targets: list[str] | None):
+    """Within this block, check_target/check_targets/check_domain also require each target to match
+    the allowlist. Empty/None targets impose no restriction (the default), so unscoped tasks are
+    unaffected."""
+    compiled = compile_scope(targets)
+    token = _scope.set(compiled or None)
+    try:
+        yield
+    finally:
+        _scope.reset(token)
+
+
+def _in_scope(kind: str, value, resolved: list | None = None) -> bool:
+    """True if a target is allowed by the active scope. No active scope -> always True."""
+    allow = _scope.get()
+    if not allow:
+        return True
+    hosts = {s for k, s in allow if k == "host"}
+    wilds = [s for k, s in allow if k == "wild"]
+    ips = [s for k, s in allow if k == "ip"]
+    nets = [s for k, s in allow if k == "net"]
+    if kind == "host":
+        h = str(value).lower()
+        if h in hosts or any(h == w or h.endswith("." + w) for w in wilds):
+            return True
+        if resolved and (ips or nets):  # host scoped by address: every resolved IP must be allowed
+            return all(ip in ips or any(ip in n for n in nets) for ip in resolved)
+        return False
+    if kind == "ip":
+        return value in ips or any(value in n for n in nets)
+    if kind == "net":
+        return any(value.version == n.version and value.subnet_of(n) for n in nets)
+    return False
 
 
 def _public(ip: IP) -> bool:
@@ -93,48 +164,71 @@ def parse(target: str) -> tuple[str, object]:
 
 
 def check_target(target: str, require_resolution: bool = False) -> None:
-    """Raise unless `target` is a public, external address.
+    """Raise unless `target` is a public, external address (and, if a task scope is active, one of
+    its authorized targets).
     A hostname is resolved and every address it maps to must pass. If it does not resolve, it is
     allowed unless `require_resolution` (the tool could not reach it either; the NetworkPolicy
-    still backs this up if it starts resolving to something internal later)."""
+    still backs this up if it starts resolving to something internal later). The scope check is
+    independent of the external-only rule and of allow_private()."""
     kind, v = parse(target)
-    if allow_private():
-        return
+    private_ok = allow_private()
+    resolved: list | None = None
     if kind == "net":
-        if not _net_ok(v):
+        if not private_ok and not _net_ok(v):
             raise PermissionError(f"refusing {target}: range overlaps non-public address space. {_HINT}")
-        return
-    if kind == "ip":
-        if not _public(v):
+    elif kind == "ip":
+        if not private_ok and not _public(v):
             raise PermissionError(f"refusing {target}: {v} is not a public address. {_HINT}")
-        return
-    h = v.lower()
-    if "." not in h or h.endswith(_INTERNAL_SUFFIXES):
-        # single-label names resolve through the pod's search domains (graphd, kubernetes, ...);
-        # internal suffixes may resolve differently in each tool, so refuse by name, not by luck
-        raise PermissionError(f"refusing {target}: {v} is an internal name. {_HINT}")
-    try:
-        infos = socket.getaddrinfo(v, None)
-    except (socket.gaierror, UnicodeError) as e:
-        if require_resolution:
-            raise ValueError(f"dns resolution failed for {v}: {e}") from e
-        return
-    for *_, sockaddr in infos:
-        ip = ipaddress.ip_address(sockaddr[0].split("%")[0])
-        if not _public(ip):
-            raise PermissionError(f"refusing {target}: {v} resolves to {ip}, which is not public. {_HINT}")
+    else:
+        h = v.lower()
+        if "." not in h or h.endswith(_INTERNAL_SUFFIXES):
+            # single-label names resolve through the pod's search domains (graphd, kubernetes, ...);
+            # internal suffixes may resolve differently in each tool, so refuse by name, not by luck
+            if not private_ok:
+                raise PermissionError(f"refusing {target}: {v} is an internal name. {_HINT}")
+        else:
+            # resolve when the external rule needs it, or when an address-based scope needs it
+            if not private_ok or _scope.get() is not None:
+                try:
+                    infos = socket.getaddrinfo(v, None)
+                    resolved = [ipaddress.ip_address(sa[0].split("%")[0]) for *_, sa in infos]
+                except (socket.gaierror, UnicodeError) as e:
+                    if require_resolution:
+                        raise ValueError(f"dns resolution failed for {v}: {e}") from e
+                    resolved = None
+            if not private_ok and resolved:
+                for ip in resolved:
+                    if not _public(ip):
+                        raise PermissionError(f"refusing {target}: {v} resolves to {ip}, which is not public. {_HINT}")
+    if not _in_scope(kind, v, resolved):
+        raise PermissionError(f"refusing {target}: outside the authorized task scope. {_HINT_SCOPE}")
 
 
 def check_targets(targets: list[str], require_resolution: bool = False) -> None:
-    """check_target over many targets, resolving in parallel (subdomain lists can be long)."""
+    """check_target over many targets, resolving in parallel (subdomain lists can be long).
+    The active scope lives in a contextvar, which does NOT cross into worker threads on its own, so
+    we capture it here and re-apply it inside each worker; otherwise scoped tasks would silently skip
+    the allowlist on this parallel path (fetchd checks on the calling thread and is unaffected)."""
     if not targets:
         return
+    active = _scope.get()
+
+    def _one(t: str) -> None:
+        token = _scope.set(active)
+        try:
+            check_target(t, require_resolution)
+        finally:
+            _scope.reset(token)
+
     with ThreadPoolExecutor(max_workers=min(32, len(targets))) as ex:
-        list(ex.map(lambda t: check_target(t, require_resolution), targets))
+        list(ex.map(_one, targets))
 
 
 def check_domain(domain: str) -> None:
-    """Syntax-only check for passive lookups (subfinder): no traffic goes to the domain itself."""
-    kind, _ = parse(domain)
+    """Syntax check for passive lookups (subfinder): no traffic goes to the domain itself, so the
+    external-only rule doesn't apply, but an active task scope still does."""
+    kind, v = parse(domain)
     if kind != "host":
         raise ValueError(f"expected a domain name, got {domain!r}")
+    if not _in_scope("host", v):
+        raise PermissionError(f"refusing {domain}: outside the authorized task scope. {_HINT_SCOPE}")

@@ -18,6 +18,8 @@ import os
 import httpx
 from mcp.server.mcpserver.exceptions import ToolError
 
+from . import netguard
+
 log = logging.getLogger("toolgate")
 
 
@@ -48,13 +50,16 @@ def run(lease: str, tool: str, fn):
     try:
         r = httpx.post(f"{GRAPHD}/api/leases/check", json={"lease": lease}, headers=_headers(), timeout=10)
         r.raise_for_status()
-        valid = r.json().get("valid") is True
+        body = r.json()
+        valid = body.get("valid") is True
     except Exception as e:  # fail closed: no graphd, no scanning
         raise ToolError(f"cannot verify lease with graphd ({e!r}); refusing to run {tool}") from e
     if not valid:
         raise ToolError("invalid or expired lease: pass the exact lease from your task message. "
                               "Tools only run while your intent is running.")
-    result = fn()
+    # the task's authorized-target allowlist travels with the lease check; empty => no restriction
+    with netguard.scope(body.get("targets")):
+        result = fn()
     try:
         httpx.post(f"{GRAPHD}/api/leases/outputs", json={"lease": lease, "tool": tool, "result": result},
                    headers=_headers(), timeout=30).raise_for_status()

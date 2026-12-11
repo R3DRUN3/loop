@@ -35,9 +35,12 @@ import uuid
 from contextlib import contextmanager
 from typing import Any
 
+from . import netguard
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS tasks(
   id TEXT PRIMARY KEY, goal TEXT NOT NULL, brief TEXT DEFAULT '', scope TEXT DEFAULT 'default',
+  targets TEXT NOT NULL DEFAULT '[]',          -- authorized-target allowlist (JSON); [] = no restriction
   status TEXT NOT NULL DEFAULT 'running',      -- running|done|exhausted|stalled|timeout|failed
   verdict TEXT DEFAULT '', summary TEXT DEFAULT '', todolist TEXT DEFAULT '',
   graph_version INTEGER NOT NULL DEFAULT 0, tokens_used INTEGER NOT NULL DEFAULT 0,
@@ -161,6 +164,9 @@ class Store:
         # forward-migrate databases created before lease expiry existed
         if "lease_expires" not in {r["name"] for r in self.db.execute("PRAGMA table_info(nodes)")}:
             self.db.execute("ALTER TABLE nodes ADD COLUMN lease_expires REAL")
+        # ... and before the per-task authorized-target allowlist existed
+        if "targets" not in {r["name"] for r in self.db.execute("PRAGMA table_info(tasks)")}:
+            self.db.execute("ALTER TABLE tasks ADD COLUMN targets TEXT NOT NULL DEFAULT '[]'")
 
     @contextmanager
     def tx(self):
@@ -176,15 +182,20 @@ class Store:
     # ------------------------------------------------------------------ tasks
     def create_task(self, goal: str, brief: str = "", scope: str = "default",
                     seed_assets: list[str] | None = None, seed: bool = True,
-                    seed_intent: dict | None = None) -> dict:
+                    seed_intent: dict | None = None, targets: list[str] | None = None) -> dict:
         """Create a task. Unless `seed` is false, one survey intent is queued immediately so a worker
         starts at once and the planner gets a real inventory to plan from, instead of being asked to
         dispatch work against an empty graph on its very first wake (which it often fluffs). Pass a
-        custom `seed_intent` ({title, instructions, asset_keys}) to override the default survey."""
+        custom `seed_intent` ({title, instructions, asset_keys}) to override the default survey.
+        `targets` is the optional authorized-target allowlist (hostnames, `*.wildcards`, IPs or
+        CIDRs); when set, every tool call under this task must match it (see netguard). Default is
+        none: an empty allowlist restricts nothing, so the external-only rule is the only bound."""
+        targets = list(targets or [])
+        netguard.compile_scope(targets)  # validate now; a bad entry raises ValueError
         tid = _id("task")
         with self.tx() as db:
-            db.execute("INSERT INTO tasks(id,goal,brief,scope,created,updated) VALUES(?,?,?,?,?,?)",
-                       (tid, goal, brief, scope, _now(), _now()))
+            db.execute("INSERT INTO tasks(id,goal,brief,scope,targets,created,updated) VALUES(?,?,?,?,?,?,?)",
+                       (tid, goal, brief, scope, json.dumps(targets), _now(), _now()))
             db.execute("INSERT INTO nodes(id,task_id,type,title,status,created,updated) VALUES(?,?,?,?,?,?,?)",
                        (_id("goal"), tid, "goal", goal, "open", _now(), _now()))
             for ref in seed_assets or []:
@@ -415,7 +426,9 @@ class Store:
                 it, t = self._lease(self.db, lease)
             except PermissionError:
                 return {"valid": False}
-            return {"valid": True, "task_id": t["id"], "intent_id": it["id"], "lease_expires": it["lease_expires"]}
+            return {"valid": True, "task_id": t["id"], "intent_id": it["id"],
+                    "lease_expires": it["lease_expires"],
+                    "targets": json.loads(t["targets"] or "[]")}  # scope travels with the lease check
 
     def record_output(self, lease: str, tool: str, result: Any) -> dict:
         """Called by tool servers (not agents) after a tool ran under `lease`."""

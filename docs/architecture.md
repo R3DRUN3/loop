@@ -55,7 +55,9 @@ loop runs in: loop is an external scanner (see [security.md](security.md#externa
 
 **Engine REST API** (served by graphd): `POST /api/tasks`, `GET …/state`, `POST …/claim`,
 `POST …/requeue`, `POST …/usage`, `POST …/status`, `GET …/report`, `GET …/graph`,
-`GET|POST /api/intents/{iid}`. `claim` accepts `{"ttl_s": …}` for the lease lifetime. **All of these
+`GET|POST /api/intents/{iid}`. `claim` accepts `{"ttl_s": …}` for the lease lifetime; `POST /api/tasks`
+accepts an optional `targets` allowlist (hosts/wildcards/IPs/CIDRs) that scopes every tool for the
+task (default none: no restriction beyond the external-only rule). **All of these
 require HTTP Basic auth** (`API_USER`/`API_PASSWORD`, the `loop-api-auth` Secret); the engine and any
 external integration send it. `/healthz` and the MCP endpoint (`/mcp`) are the only unauthenticated routes.
 

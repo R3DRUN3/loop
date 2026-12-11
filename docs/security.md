@@ -91,13 +91,17 @@ version, so the planner cannot wake itself into a runaway loop.
 
 `scand` (nmap) and `reconsd` (subfinder/httpx/katana/nuclei) are dual-use. loop's stance:
 
-- **Internal targets are always refused** (see [External targets only](#external-targets-only)), but
-  there is no per-engagement scope yet: any *public* host is reachable.
+- **Internal targets are always refused** (see [External targets only](#external-targets-only)). By
+  default any *public* host is reachable, so authorization is on you unless you set a scope.
+- **Per-task scope (opt-in).** Create the task with `targets` (a list of authorized hostnames,
+  `*.wildcards`, IPs or CIDRs) and every tool call is restricted to that allowlist, enforced by the
+  same `netguard` that applies the external-only rule. The list is validated when the task is created
+  and travels with the lease check to each tool server. With no `targets` the behavior is unchanged:
+  the external-only rule is the only bound.
 - Use them **only** against infrastructure you are authorized to assess (your own, or an engagement
-  with permission).
-- Before any real engagement, add a **per-task scope** (authorized hosts/CIDRs that every active
-  tool enforces, next to netguard) and keep rate limits conservative. `nuclei_scan` already force-excludes
-  `dos` templates and bounds rate/concurrency/timeout so a scan can't become a denial-of-service.
+  with permission). For a real engagement set a `targets` scope and keep rate limits conservative.
+  `nuclei_scan` already force-excludes `dos` templates and bounds rate/concurrency/timeout so a scan
+  can't become a denial-of-service.
 - Credentials for any tool (cloud, registries, API keys) belong in Kubernetes Secrets mounted into
   the tool pod, never in prompts or the graph.
 

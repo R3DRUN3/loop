@@ -139,6 +139,7 @@ then add the server + its tool names to the worker in
 ## Scope & authorization
 
 scand and reconsd are active tools. The external-only rule keeps them off loop's own
-infrastructure, but it is not an engagement scope: any public host is reachable. Use them only
-against infrastructure you're authorized to assess. A per-task scope (authorized hosts/CIDRs
-enforced by every tool) is the next step before real engagements. See [security.md](security.md).
+infrastructure, but on its own it is not an engagement scope: with no scope set, any public host is
+reachable. Use them only against infrastructure you're authorized to assess. For a real engagement,
+create the task with a `targets` allowlist (authorized hosts, `*.wildcards`, IPs or CIDRs); every
+tool then enforces it alongside netguard. See [security.md](security.md).

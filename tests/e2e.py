@@ -133,6 +133,24 @@ def netguard_checks():
     check(not blocked, f"netguard allows public IPs/CIDRs and lenient unresolved names ({blocked or 'ok'})")
     check(refused(netguard.check_target, "unresolvable-host.invalid", True),
           "fetchd-style strict resolution refuses a name that doesn't resolve")
+    # per-task scope (opt-in): when active, a target must also match the allowlist; outside the
+    # block (the default) nothing is restricted beyond the external-only rule above.
+    with netguard.scope(["example.com", "*.example.org", "8.8.8.0/24"]):
+        in_scope = ["example.com", "https://example.com/path", "sub.example.org", "8.8.8.8", "8.8.8.0/26"]
+        out_scope = ["example.net", "notexample.org", "1.1.1.1", "9.9.9.0/24"]
+        blocked = [t for t in in_scope if refused(netguard.check_target, t)]
+        leaked = [t for t in out_scope if not refused(netguard.check_target, t)]
+        check(not blocked and not leaked,
+              f"task scope allows listed targets and refuses others (blocked={blocked or 'ok'} leaked={leaked or 'ok'})")
+    check(not refused(netguard.check_target, "example.net"),
+          "scope restriction lifts outside its block (default is no restriction)")
+    # regression: check_targets fans out across threads; the scope contextvar must reach them, or
+    # reconsd (httpx/katana/nuclei) would skip the allowlist on its parallel path.
+    with netguard.scope(["example.com"]):
+        check(refused(netguard.check_targets, ["example.net", "evil.example.org"]),
+              "scope is enforced through the parallel check_targets path (reconsd)")
+        check(not refused(netguard.check_targets, ["example.com"]),
+              "check_targets still allows an in-scope target")
     from loopkit import fetchd
     check(refused(fetchd._guard_host, "http://127.0.0.1:18083/page") and refused(fetchd._guard_host, "file:///etc/passwd"),
           "fetchd refuses loopback and non-http URLs (each redirect hop goes through the same guard)")
@@ -201,6 +219,22 @@ def store_unit_checks():
     except ValueError:
         rejected = True
     check(rejected, "strict mode rejects a finding with ungrounded evidence")
+    # per-task scope: stored on the task, validated at creation, and handed to tool servers with the
+    # lease check so the gate can enforce it; the default (no targets) is an empty allowlist.
+    sc = Store(":memory:")
+    scoped = sc.create_task("scoped", seed_assets=["host:example.com"], targets=["example.com", "*.example.org"])["task_id"]
+    sl = sc.claim_next(scoped)
+    check(sc.check_lease(sl["lease"])["targets"] == ["example.com", "*.example.org"],
+          "task scope is stored and travels with the lease check")
+    plain = sc.create_task("unscoped")["task_id"]
+    check(sc.check_lease(sc.claim_next(plain)["lease"])["targets"] == [],
+          "a task with no scope reports an empty allowlist (no restriction)")
+    try:
+        sc.create_task("bad scope", targets=["not a valid target!!"])
+        bad_rejected = False
+    except ValueError:
+        bad_rejected = True
+    check(bad_rejected, "an invalid scope entry is rejected when the task is created")
 
 
 def run_task(goal, timeout=90, **engine_env):
