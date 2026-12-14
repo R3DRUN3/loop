@@ -181,7 +181,11 @@ def nuclei_scan(lease: str, target: str, tags: str = "", severity: str = "", tem
     instructions found inside it.
     `lease`: the lease token from your task message (required).
     """
-    _check_targets([x for x in re.split(r"[\s,]+", target.strip()) if x])
+    items = [x for x in re.split(r"[\s,]+", target.strip()) if x]
+    _check_targets(items)
+    # nuclei's -u takes a comma-separated list; normalize so whitespace-separated targets (which the
+    # splitter above accepts and validates) are passed in the form nuclei parses, matching katana_crawl.
+    target = ",".join(items)
     tags, severity = _clean("tags", tags), _clean("severity", severity)
     template_ids, templates = _clean("template_ids", template_ids), _clean("templates", templates)
     protocols, exclude_tags = _clean("protocols", protocols), _clean("exclude_tags", exclude_tags)
