@@ -159,7 +159,6 @@ class Engine:
                 planner_task = asyncio.create_task(self.wake_planner(tid, WRAPUP if wrapped else ""))
                 if wrapped:
                     wrapup_idle_rounds += 1
-                st_before = st["graph_version"]
                 await asyncio.sleep(0)  # let it start
             # deterministic stall detection: nothing running, nothing pending, planner idle & not dirty
             st = await self.state(tid)
