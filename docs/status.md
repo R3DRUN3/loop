@@ -67,7 +67,7 @@ what hasn't, and the known constraints, so nothing in the README over-promises.
 - **Per-task scope is opt-in**: internal targets are always refused, and a task created with
   `targets` is also restricted to that authorized allowlist. With no `targets` any public host is
   reachable, so authorized use is still on you. See [security.md](security.md).
-- **Token budget**: a task stops at `TASK_BUDGET_TOKENS` (deploy sets 50M); large scopes may exhaust it
+- **Token budget**: a task stops at `TASK_BUDGET_TOKENS` (deploy sets 15M); large scopes may exhaust it
   before full coverage.
 
 ## If something's wrong, check this first

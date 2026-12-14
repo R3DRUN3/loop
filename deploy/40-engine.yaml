@@ -18,7 +18,7 @@ spec:
             - {name: KAGENT_URL, value: "http://kagent-controller.kagent.svc.cluster.local:8083"}
             - {name: WORKERS, value: "2"}   # max intents run in parallel (one kagent actor each)
             - {name: DEBOUNCE_S, value: "${DEBOUNCE_S}"}   # quiet window before waking the planner; set in .env (default 20 in 30-deploy.sh)
-            - {name: TASK_BUDGET_TOKENS, value: "${TASK_BUDGET_TOKENS}"}   # per-task hard ceiling; set in .env (default 50M in 30-deploy.sh)
+            - {name: TASK_BUDGET_TOKENS, value: "${TASK_BUDGET_TOKENS}"}   # per-task hard ceiling; set in .env (default 15M in 30-deploy.sh)
             - name: API_USER        # control-API HTTP Basic auth (scripts/30-deploy.sh creates it)
               valueFrom: {secretKeyRef: {name: loop-api-auth, key: user}}
             - name: API_PASSWORD

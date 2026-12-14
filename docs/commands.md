@@ -193,7 +193,7 @@ Key knobs (set in `.env`, applied by `scripts/30-deploy.sh`):
 | Env | Meaning | Default |
 |-----|---------|---------|
 | `WORKERS` | max intents in parallel | `2` |
-| `TASK_BUDGET_TOKENS` | per-task hard token ceiling | `50000000` (50M) |
+| `TASK_BUDGET_TOKENS` | per-task hard token ceiling | `15000000` (15M) |
 | `DEBOUNCE_S` | quiet window before waking the planner | `20` |
 | `INTENT_TIMEOUT_S` / `PLANNER_TIMEOUT_S` | per-intent / planner wake timeouts | `420` / `300` |
 
@@ -283,7 +283,7 @@ scripts/attach.sh  <TID>               # re-follow a task; save the full report 
 While a task runs, the engine log shows the loop turning. A quick progress poll without the scripts:
 
 ```bash
-# tokens burned vs. the 50M ceiling, plus intent counts, refreshed every 10s
+# tokens burned vs. the 15M ceiling, plus intent counts, refreshed every 10s
 watch -n10 "curl -s -u \"\$AU:\$AP\" localhost:18090/api/tasks/$TID/state | python3 -m json.tool"
 ```
 

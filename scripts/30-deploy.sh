@@ -15,8 +15,8 @@ export SERVICE_ACCOUNT="${SERVICE_ACCOUNT:-default}"
 export SCAND_SERVICE_ACCOUNT="${SCAND_SERVICE_ACCOUNT:-$SERVICE_ACCOUNT}"
 export RECON_SERVICE_ACCOUNT="${RECON_SERVICE_ACCOUNT:-$SERVICE_ACCOUNT}"
 # Per-task token ceiling (the loop wraps up and stops a task at this many tokens). envsubst has no
-# default syntax, so apply the 50M default here when .env leaves TASK_BUDGET_TOKENS unset.
-export TASK_BUDGET_TOKENS="${TASK_BUDGET_TOKENS:-50000000}"
+# default syntax, so apply the 15M default here when .env leaves TASK_BUDGET_TOKENS unset.
+export TASK_BUDGET_TOKENS="${TASK_BUDGET_TOKENS:-15000000}"
 # Quiet window (seconds) a burst of worker graph writes must settle for before the planner is woken.
 # Higher = fewer planner wakes = fewer full graph_overview re-reads = fewer tokens. envsubst has no
 # default syntax, so apply the 20s default here when .env leaves DEBOUNCE_S unset.
