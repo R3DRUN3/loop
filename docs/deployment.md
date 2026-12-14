@@ -17,7 +17,7 @@ are identical on every Kubernetes flavor.
 cp .env.example .env            # fill FOUNDRY_*; keep FLAVOR=k3d for local
 export FOUNDRY_API_KEY=...       # shell only; never commit
 
-scripts/00-cluster.sh            # k3d: delete+recreate on k3s >= 1.37, mount tmpfs for the substrate
+scripts/00-cluster.sh            # k3d: delete+recreate on k3s >= 1.37, tmpfs volumes for the substrate (survive stop/start)
 scripts/10-kagent.sh             # install kagent + Agent Substrate (retries the install's Postgres race)
 scripts/20-model.sh             # apply ModelConfig + API-key Secret (needs $FOUNDRY_API_KEY)
 scripts/30-deploy.sh [flavor]    # build/ship images, deploy loop
@@ -42,6 +42,14 @@ default `6g`) before kagent installs, so golden builds succeed on the first try.
 overlay-backed local flavor (kind, minikube with the docker driver) needs the same non-overlay
 backing** for `/var/lib/ate`. Real-node clusters (cloud, OpenShift, VM-based minikube) use a real
 filesystem and don't have this problem.
+
+The tmpfs is a per-node **tmpfs Docker volume** (`k3d-<cluster>-ate-<node>`) attached when the cluster
+is created. That differs from a `mount` run inside the node, which is lost on `k3d cluster stop`. Docker
+re-mounts the volume on every container start, before k3s runs. So `k3d cluster stop` / `k3d cluster start`
+and host reboots are safe. The tmpfs starts empty on each boot, and the substrate rebuilds its golden
+actors. On the first minute after a start, `kagent-controller` may restart a few times
+(`no route to host` to Postgres) until the network and Postgres are up. It recovers by itself;
+`kubectl -n kagent rollout restart deploy/kagent-controller` skips the backoff wait.
 
 
 ## Flavor matrix
