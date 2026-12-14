@@ -150,7 +150,10 @@ class Engine:
                     if not cl["intent"]:
                         break
                     running.add(asyncio.create_task(self.run_worker(tid, cl["intent"])))
-                    planner_dirty, empty_rounds = True, 0  # real work exists: the planner is not stalled
+                    empty_rounds = 0  # real work exists: the planner is not stalled. Do NOT mark the
+                    # planner dirty here: claiming does not change the graph, so waking it now would
+                    # re-read the whole overview for nothing. A worker write bumps graph_version and
+                    # wakes it at the right time (when there is actually something new to plan from).
 
             planner_idle = planner_task is None or planner_task.done()
             quiet = time.time() - last_change >= c.debounce_s
