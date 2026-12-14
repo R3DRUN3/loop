@@ -239,7 +239,7 @@ Bring your own cluster (k8s >= 1.37 with kagent installed), then run `20`/`30` a
 
 ## Use cases
 
-loop is a loop, not a single-purpose tool. Some things it already does or is built to do:
+loop is not a single-purpose tool. Some things it already does or is built to do:
 
 - **Authorized external security assessment**: nmap scanning (`scand`) and ProjectDiscovery recon
   (`reconsd`: subfinder, httpx, katana, nuclei) through sandbox-external tool pods. See
