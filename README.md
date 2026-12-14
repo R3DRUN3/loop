@@ -273,6 +273,7 @@ loop is not a single-purpose tool. Some things it already does or is built to do
 |---|---|
 | [Architecture](docs/architecture.md) | Components, data model, control flow, ARTEX mapping, engine knobs |
 | [Deployment](docs/deployment.md) | Scripts, flavors, the tmpfs requirement, BYO cluster, caveats |
+| [Useful commands](docs/commands.md) | Testing & monitoring the infra: health checks, logs, the control API, troubleshooting |
 | [Tools & networking](docs/tools.md) | The out-of-sandbox MCP pattern, egress model, fetchd/scand/reconsd |
 | [Security model](docs/security.md) | Trust boundaries, leases, evidence, least privilege, authorization |
 | [Extending loop](docs/extending.md) | Retarget to a new domain; add tool servers; swap models |
