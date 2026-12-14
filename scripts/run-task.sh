@@ -48,4 +48,26 @@ if t: b["targets"]=t
 print(json.dumps(b))' "$GOAL" "$BRIEF" "$SEEDS" "$SCOPE")" | python3 -c 'import json,sys;print(json.load(sys.stdin)["task_id"])')
 echo "task: $TID"
 while :; do s=$(curl -s "${AUTH[@]}" localhost:18080/api/tasks/$TID/state); echo "$s"; case "$s" in *'"status":"running"'*) sleep 10;; *) break;; esac; done
-curl -s "${AUTH[@]}" localhost:18080/api/tasks/$TID/report
+
+# Final result. The markdown report embeds raw evidence bytes (binary-ish) and would trip curl's
+# "Binary output can mess up your terminal" guard, printing nothing. So print the terminal-safe JSON
+# report (?format=json) as a findings table, and save the full markdown report to a file.
+REPORT="loop-report-$TID.md"
+curl -s "${AUTH[@]}" "localhost:18080/api/tasks/$TID/report?format=json" | python3 -c '
+import json,sys
+d=json.load(sys.stdin)
+t,c,cov=d["task"],d["counts"],d["coverage"]
+print()
+print("== {} (verdict: {}) ==".format(t["status"].upper(), t["verdict"] or "n/a"))
+print("intents: {} done, {} failed | coverage: {}/{} | tokens: {}".format(
+    c["intents_done"], c["intents_failed"], cov["tested"], cov["total"], c["tokens_used"]))
+if d.get("summary"): print("\n"+d["summary"])
+print("\n== findings ({}) ==".format(len(d["findings"])))
+for f in d["findings"]:
+    assets=", ".join(f["assets"]) or "-"
+    print("{:8} | {:10} | {}/{} grounded | {}  ({})".format(
+        f["severity"].upper(), f["status"], f["grounded_count"], f["evidence_count"], f["title"], assets))
+' || echo "(could not render findings; try: curl -s ... /api/tasks/$TID/report?format=json)"
+curl -s "${AUTH[@]}" "localhost:18080/api/tasks/$TID/report" -o "$REPORT"
+echo
+echo "full report (with evidence) saved to: $REPORT"
