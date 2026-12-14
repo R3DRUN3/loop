@@ -11,10 +11,10 @@ what hasn't, and the known constraints, so nothing in the README over-promises.
   reaping, tools refusing forged/completed leases, evidence grounded through a real `fetchd` in
   `strict` mode (fabricated quotes rejected), the tool-token check, and the opt-in per-task scope
   (allowlist matching, storage, and that it travels with the lease check). Prints `ALL PASS`.
-- **From-scratch scripted deploy**: on a live **k3s v1.37.3 + kagent 1.0.1** cluster, `00`→`10`→`20`
+- **From-scratch scripted deploy**: on a live **k3s v1.37.3 + kagent 1.0.2** cluster, `00`→`10`→`20`
   →`30` brings up a clean cluster with both agents reaching `Ready` and no manual steps (with the
   `/var/lib/ate` tmpfs fix in `00-cluster.sh`).
-- **Real loop end-to-end (external-only)**: on the live **k3s v1.37.3 + kagent 1.0.1** cluster, a
+- **Real loop end-to-end (external-only)**: on the live **k3s v1.37.3 + kagent 1.0.2** cluster, a
   `run-task.sh` port-assessment of a scoped external host (`scanme.nmap.org`) ran the full cycle —
   auto-seeded survey, the planner dispatching intents, workers running real `scand`/nmap scans
   through the out-of-sandbox tool servers and writing facts back — and terminated on a reasoned
