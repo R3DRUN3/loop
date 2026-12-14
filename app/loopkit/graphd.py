@@ -264,7 +264,13 @@ async def task_status(req: Request):
 @mcp.custom_route("/api/tasks/{tid}/report", methods=["GET"])
 @_api
 async def task_report(req: Request):
-    return PlainTextResponse(STORE.report(req.path_params["tid"]), media_type="text/markdown")
+    # ?format=json returns the report as structured JSON (terminal-safe: JSON escapes the raw
+    # evidence bytes that otherwise trip curl's binary guard on the markdown form). Default is
+    # the full markdown report.
+    tid = req.path_params["tid"]
+    if req.query_params.get("format") == "json":
+        return _j(STORE.report_json(tid))
+    return PlainTextResponse(STORE.report(tid), media_type="text/markdown")
 
 
 @mcp.custom_route("/api/tasks/{tid}/graph", methods=["GET"])

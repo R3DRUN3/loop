@@ -674,3 +674,43 @@ class Store:
             for r in self.db.execute("SELECT * FROM nodes WHERE task_id=? AND type='intent' ORDER BY created", (tid,)):
                 L.append(f"- [{r['status']}] {r['title']} — {json.loads(r['body']).get('summary', '')}")
         return "\n".join(L) + "\n"
+
+    def report_json(self, tid: str) -> dict:
+        """The same content as report(), as structured JSON: task meta, counts, coverage, summary,
+        severity-ordered findings (each with its full evidence quotes and per-quote grounded flags),
+        facts and the exploration lineage. Unlike the markdown report -- whose embedded evidence can
+        contain non-printable bytes and trips curl's binary-output guard -- JSON escapes those, so
+        this is safe to print straight to a terminal while still carrying every quote."""
+        counts, cov = self.state(tid), self.coverage(tid)
+        with self.lock:
+            t = self._task(tid)
+            findings = []
+            for f in self.db.execute("SELECT * FROM nodes WHERE task_id=? AND type='finding' "
+                                     "ORDER BY CASE severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 "
+                                     "WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END, created", (tid,)):
+                b = json.loads(f["body"])
+                ev, gr = b.get("evidence", []), b.get("grounded", [])
+                findings.append({
+                    "id": f["id"], "title": f["title"], "severity": f["severity"], "status": f["status"],
+                    "grounding": _grounding(gr), "assets": self._anchored(self.db, f["id"]),
+                    "description": b.get("description", ""),
+                    "evidence": [{"quote": e, "grounded": bool(gr[i]) if i < len(gr) else None}
+                                 for i, e in enumerate(ev)],
+                    "evidence_count": len(ev), "grounded_count": sum(1 for g in gr if g)})
+            facts = [r["title"] for r in self.db.execute(
+                "SELECT title FROM nodes WHERE task_id=? AND type='fact' ORDER BY created", (tid,))]
+            lineage = [{"id": r["id"], "status": r["status"], "title": r["title"],
+                        "summary": json.loads(r["body"]).get("summary", "")}
+                       for r in self.db.execute(
+                           "SELECT * FROM nodes WHERE task_id=? AND type='intent' ORDER BY created", (tid,))]
+            summary = t["summary"]
+        return {
+            "task": {"id": tid, "goal": t["goal"], "status": t["status"], "verdict": t["verdict"] or None},
+            "counts": {"intents_done": counts["done"], "intents_failed": counts["failed"],
+                       "tokens_used": counts["tokens_used"]},
+            "coverage": {"tested": cov["tested"], "total": cov["total"], "untested": cov["untested"]},
+            "summary": summary,
+            "findings": findings,
+            "facts": facts,
+            "exploration_lineage": lineage,
+        }

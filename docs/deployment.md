@@ -108,7 +108,8 @@ IMAGE_REGISTRY=ghcr.io/you scripts/30-deploy.sh cloud     # or: openshift / kind
   don't have to wait for the task to finish. `GET /api/tasks/<TID>/findings` returns structured,
   severity-ordered JSON (no raw evidence bytes, so it prints cleanly to a terminal); `GET
   …/report` is the full markdown with embedded evidence quotes (binary-ish — pipe it to a file or
-  pager, not a bare terminal). `scripts/findings.sh <TID>` tails new findings as they land and
+  pager, not a bare terminal), and `GET …/report?format=json` is that same full report as JSON,
+  terminal-safe (the evidence bytes are escaped). `scripts/findings.sh <TID>` tails new findings as they land and
   `scripts/attach.sh <TID>` re-follows a running task and saves its report — both set up their own
   port-forward and auth.
 - **Iterate on code:** after editing `app/loopkit/*`, re-run `scripts/30-deploy.sh`, it rebuilds,

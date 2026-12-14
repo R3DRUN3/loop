@@ -58,7 +58,9 @@ loop runs in: loop is an external scanner (see [security.md](security.md#externa
 `GET|POST /api/intents/{iid}`. `GET …/findings` returns structured JSON (severity-ordered: `title`,
 `severity`, `status`, `assets`, `evidence_count`, `grounded_count`, `grounding`) with no raw evidence
 bytes, so it is safe to poll and print to a terminal while a task runs; `GET …/report` is the full
-markdown, with the verbatim evidence quotes embedded. `claim` accepts `{"ttl_s": …}` for the lease lifetime; `POST /api/tasks`
+markdown, with the verbatim evidence quotes embedded, and `GET …/report?format=json` is that same
+full report as structured JSON (task/counts/coverage/summary/findings-with-evidence/facts/lineage) —
+terminal-safe, since JSON escapes the raw evidence bytes the markdown embeds. `claim` accepts `{"ttl_s": …}` for the lease lifetime; `POST /api/tasks`
 accepts an optional `targets` allowlist (hosts/wildcards/IPs/CIDRs) that scopes every tool for the
 task (default none: no restriction beyond the external-only rule). **All of these
 require HTTP Basic auth** (`API_USER`/`API_PASSWORD`, the `loop-api-auth` Secret); the engine and any

@@ -137,7 +137,8 @@ you never have to wait for, or page through, the full report just to see what's 
 <br/>
 
 
-Report example (cropped), obtained from the `/api/tasks/$TID/report` API:  
+Report example (cropped), obtained from the `/api/tasks/$TID/report` API (append `?format=json`
+for the same report as structured JSON):  
 ```txt
 ### [CRITICAL] SQL Injection Authentication Bypass on /rest/user/login  (unverified, evidence grounded)
 Assets: endpoint:POST /rest/user/login, host:demo.owasp-juice.shop
