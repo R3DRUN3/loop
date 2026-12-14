@@ -125,6 +125,17 @@ Here you can also observe all the MCP tools (pods) that are available to the wor
 
 <br/>
 
+Watch findings land **while the task runs**: they don't wait for the final report.  
+`run-task.sh` prints the task id; tail its findings live with:   
+```bash
+scripts/findings.sh <TID>        # structured, severity-ordered, terminal-safe; exits when the task ends
+scripts/attach.sh  <TID>         # re-follow a task already started; saves the full report to a file
+```  
+Both wrap the `GET /api/tasks/<TID>/findings` endpoint (structured JSON, no raw evidence bytes) so
+you never have to wait for, or page through, the full report just to see what's been found so far.  
+
+<br/>
+
 
 Report example (cropped), obtained from the `/api/tasks/$TID/report` API:  
 ```txt

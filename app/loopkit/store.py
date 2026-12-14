@@ -595,6 +595,32 @@ class Store:
                 "intents_newest_first": intents, "facts_newest_first": facts,
                 "findings": findings, "coverage": self.coverage(tid)}
 
+    def findings(self, tid: str) -> dict:
+        """Structured findings for this task, severity-ordered (critical first), live: it reads the
+        current graph, so it reflects whatever has been recorded so far. Carries no raw evidence
+        bytes -- only counts and a grounding label -- so callers can print it straight to a terminal
+        without tripping curl's binary-output guard (the full report endpoint embeds the quotes)."""
+        with self.lock:
+            self._task(tid)  # 404/raise if the task does not exist
+            db = self.db
+            rows = db.execute(
+                "SELECT id,title,severity,status,body FROM nodes WHERE task_id=? AND type='finding' "
+                "ORDER BY CASE severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 "
+                "WHEN 'low' THEN 3 ELSE 4 END, created", (tid,)).fetchall()
+            items = []
+            for r in rows:
+                b = json.loads(r["body"])
+                gr = b.get("grounded", [])
+                items.append({"id": r["id"], "title": r["title"], "severity": r["severity"],
+                              "status": r["status"], "assets": self._anchored(db, r["id"]),
+                              "evidence_count": len(b.get("evidence", [])),
+                              "grounded_count": sum(1 for g in gr if g),
+                              "grounding": _grounding(gr)})
+        by_sev: dict[str, int] = {}
+        for it in items:
+            by_sev[it["severity"]] = by_sev.get(it["severity"], 0) + 1
+        return {"task_id": tid, "count": len(items), "by_severity": by_sev, "findings": items}
+
     def list_intents(self, tid: str, status: str = "") -> list[dict]:
         q, args = "SELECT * FROM nodes WHERE task_id=? AND type='intent'", [tid]
         if status:

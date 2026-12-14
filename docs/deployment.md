@@ -11,7 +11,7 @@ are identical on every Kubernetes flavor.
   `deploy/10-model.yaml` at another provider.
 - Kubernetes **>= 1.37** (kagent 1.0 needs `PodCertificateRequest` / `ClusterTrustBundle` GA).
 
-## The four scripts
+## The scripts
 
 ```bash
 cp .env.example .env            # fill FOUNDRY_*; keep FLAVOR=k3d for local
@@ -22,6 +22,8 @@ scripts/10-kagent.sh             # install kagent + Agent Substrate (retries the
 scripts/20-model.sh             # apply ModelConfig + API-key Secret (needs $FOUNDRY_API_KEY)
 scripts/30-deploy.sh [flavor]    # build/ship images, deploy loop
 scripts/run-task.sh "<goal>"     # start a task, poll, print the report
+scripts/findings.sh <TID>        # tail a task's findings live as they land (structured, terminal-safe)
+scripts/attach.sh <TID>          # re-follow a task run-task.sh already started; save its full report
 ```
 
 `.env` is gitignored and holds your API key; never commit it.  
@@ -102,6 +104,13 @@ IMAGE_REGISTRY=ghcr.io/you scripts/30-deploy.sh cloud     # or: openshift / kind
   ```
   Expose it to external tools only through a TLS-terminating Ingress/gateway (Basic auth is
   base64, not encrypted).
+- **Watch findings mid-run:** findings are written to the graph as workers confirm them, so you
+  don't have to wait for the task to finish. `GET /api/tasks/<TID>/findings` returns structured,
+  severity-ordered JSON (no raw evidence bytes, so it prints cleanly to a terminal); `GET
+  …/report` is the full markdown with embedded evidence quotes (binary-ish — pipe it to a file or
+  pager, not a bare terminal). `scripts/findings.sh <TID>` tails new findings as they land and
+  `scripts/attach.sh <TID>` re-follows a running task and saves its report — both set up their own
+  port-forward and auth.
 - **Iterate on code:** after editing `app/loopkit/*`, re-run `scripts/30-deploy.sh`, it rebuilds,
   reloads and re-applies; kagent re-snapshots changed workloads automatically.
 - **kagent install Postgres race:** `10-kagent.sh` retries `kagent install` (idempotent) to absorb a

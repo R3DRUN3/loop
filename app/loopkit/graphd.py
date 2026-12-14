@@ -273,6 +273,15 @@ async def task_graph(req: Request):
     return _j(STORE.graph(req.path_params["tid"]))
 
 
+@mcp.custom_route("/api/tasks/{tid}/findings", methods=["GET"])
+@_api
+async def task_findings(req: Request):
+    # Structured, severity-ordered findings with no raw evidence bytes (counts + grounding label
+    # only), so it is safe to print straight to a terminal. Reads the live graph: use it to watch
+    # findings land mid-run. The full /report endpoint carries the verbatim evidence quotes.
+    return _j(STORE.findings(req.path_params["tid"]))
+
+
 @mcp.custom_route("/api/intents/{iid}", methods=["GET", "POST"])
 @_api
 async def intent(req: Request):
