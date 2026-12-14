@@ -18,10 +18,11 @@ cp .env.example .env            # fill FOUNDRY_*; keep FLAVOR=k3d for local
 export FOUNDRY_API_KEY=...       # shell only; never commit
 
 scripts/00-cluster.sh            # k3d: delete+recreate on k3s >= 1.37, mount tmpfs for the substrate
+scripts/05-resume.sh             # restart a STOPPED k3d cluster: re-mount tmpfs, clear orphaned pods (no data loss)
 scripts/10-kagent.sh             # install kagent + Agent Substrate (retries the install's Postgres race)
 scripts/20-model.sh             # apply ModelConfig + API-key Secret (needs $FOUNDRY_API_KEY)
 scripts/30-deploy.sh [flavor]    # build/ship images, deploy loop
-scripts/run-task.sh "<goal>"     # start a task, poll, print the report
+scripts/run-task.sh "<goal>"     # start a task, poll, print a findings table + save the full report to a file
 scripts/findings.sh <TID>        # tail a task's findings live as they land (structured, terminal-safe)
 scripts/attach.sh <TID>          # re-follow a task run-task.sh already started; save its full report
 ```
@@ -42,6 +43,12 @@ default `6g`) before kagent installs, so golden builds succeed on the first try.
 overlay-backed local flavor (kind, minikube with the docker driver) needs the same non-overlay
 backing** for `/var/lib/ate`. Real-node clusters (cloud, OpenShift, VM-based minikube) use a real
 filesystem and don't have this problem.
+
+The tmpfs mount is in-container, so it does **not** survive a `k3d cluster stop` / host reboot — a
+restarted cluster comes up without it (and the node restart can also leave pods stuck `Unknown`).
+After stopping a cluster, bring it back with **`scripts/05-resume.sh`** (not `00-cluster.sh`, which
+deletes and recreates): it starts the cluster, re-mounts the tmpfs and clears the orphaned pods,
+without touching your data.
 
 ## Flavor matrix
 

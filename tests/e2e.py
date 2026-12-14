@@ -212,6 +212,26 @@ def store_unit_checks():
         expired_ok = False
     except PermissionError:
         expired_ok = True
+    # report_json / findings: same data as report(), structured; report_json must be terminal-safe
+    # (JSON escapes the raw evidence bytes that make the markdown report trip curl's binary guard).
+    rj = s.report_json(tid)
+    check({"task", "counts", "coverage", "summary", "findings", "facts", "exploration_lineage"} <= rj.keys()
+          and any(f["title"] == "old php" and f["evidence"] for f in rj["findings"]),
+          "report_json: structured report carrying findings with their evidence quotes")
+    fv = s.findings(tid)
+    check(fv["count"] == len(fv["findings"]) and all("evidence" not in f for f in fv["findings"])
+          and all({"title", "severity", "status", "grounded_count", "evidence_count", "grounding"} <= f.keys()
+                  for f in fv["findings"]),
+          "findings(): counted list with grounding but no raw evidence quotes")
+    tz = Store(":memory:", evidence_mode="flag")
+    tzid = tz.create_task("binary-evidence", seed=False)["task_id"]
+    tz.add_intent(tzid, "bin", "x")
+    bl = tz.claim_next(tzid)
+    tz.record_output(bl["lease"], "fetch_url", {"body": "esc=A\x1b[31mB bel=\x07end"})
+    tz.add_finding(bl["lease"], "bin", "low", "d", ["esc=A\x1b[31mB bel=\x07end"])
+    rendered = json.dumps(tz.report_json(tzid), ensure_ascii=False)  # as Starlette's JSONResponse renders it
+    check(not any(ord(ch) < 0x20 and ch not in "\t\n\r" for ch in rendered) and "\\u001b" in rendered,
+          "report_json escapes raw control bytes in evidence (terminal-safe JSON)")
     check(expired_ok and not s.check_lease(a["lease"])["valid"], "expired lease rejected for writes and tool checks")
     b = s.claim_next(tid)  # reaps the expired intent as a side effect
     check(s.intent_status(a["id"]) == "failed" and b and b["lease_expires"] > time.time() + 400,
@@ -323,6 +343,28 @@ def main():
         g = httpx.get(f"{GRAPHD}/api/tasks/{t}/graph").json()
         check({"goal", "intent", "fact", "finding"} <= {n["type"] for n in g["nodes"]}, "graph has goal/intent/fact/finding nodes")
         check(any(e["rel"] == "spawns" for e in g["edges"]) and any(e["rel"] == "proves" for e in g["edges"]), "graph has spawns/proves edges")
+
+        # --- 1c live read endpoints: structured /findings and /report?format=json (same data, terminal-safe)
+        fj = httpx.get(f"{GRAPHD}/api/tasks/{t}/findings").json()
+        order = {s: i for i, s in enumerate(("critical", "high", "medium", "low", "info"))}
+        sevs = [f["severity"] for f in fj["findings"]]
+        check(fj["count"] >= 1 and fj["count"] == len(fj["findings"]) and sum(fj["by_severity"].values()) == fj["count"]
+              and sevs == sorted(sevs, key=lambda s: order.get(s, 99))
+              and all("evidence" not in f for f in fj["findings"]),
+              f"/findings: counted, severity-ordered, no raw evidence bytes ({fj['count']})")
+        check(httpx.get(f"{GRAPHD}/api/tasks/nope_task/findings").status_code == 404,
+              "/findings 404s on an unknown task")
+        rj = httpx.get(f"{GRAPHD}/api/tasks/{t}/report?format=json").json()
+        fnd = next((f for f in rj["findings"] if "No limits" in f["title"]), None)
+        check({"task", "counts", "coverage", "summary", "findings", "facts", "exploration_lineage"} <= rj.keys()
+              and fnd is not None and fnd["severity"] == "medium"
+              and any("resources: {}" in e["quote"] for e in fnd["evidence"]),
+              "/report?format=json: full structure, findings WITH verbatim evidence quotes")
+        raw = httpx.get(f"{GRAPHD}/api/tasks/{t}/report?format=json").content
+        check(not any(b < 0x20 and b not in (9, 10, 13) for b in raw),
+              "/report?format=json is terminal-safe (no raw control bytes in the response)")
+        check(httpx.get(f"{GRAPHD}/api/tasks/{t}/report").text.startswith("# Report"),
+              "default /report (no format) still returns markdown")
 
         # --- 1b planner whiffs its first 2 wakes, then dispatches: retries must keep the task alive
         t1b, st1b = run_task("LATE_DISPATCH find it", PLANNER_RETRIES=2)
