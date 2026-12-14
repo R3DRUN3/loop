@@ -197,6 +197,29 @@ Key knobs (set in `.env`, applied by `scripts/30-deploy.sh`):
 | `DEBOUNCE_S` | quiet window before waking the planner | `20` |
 | `INTENT_TIMEOUT_S` / `PLANNER_TIMEOUT_S` | per-intent / planner wake timeouts | `420` / `300` |
 
+### Token / cost knobs
+
+Workers dominate token spend: kagent re-sends the whole turn transcript on every reasoning step, so
+a worker's cost grows ~ with the **square** of how many tool calls one intent makes, and large tool
+outputs are paid again on each step. These bound both (lower = cheaper; too low splits deep work
+across more follow-up intents). All are env, no code change; `.env` → `scripts/30-deploy.sh`, or live
+with `kubectl -n kagent set env deploy/<graphd|fetchd|loop-engine> VAR=value`.
+
+| Env | Pod | Meaning | Default |
+|-----|-----|---------|---------|
+| `MAX_TOOL_CALLS_PER_INTENT` | graphd | cap on expensive (fetch/scan/recon) calls per intent before the worker wraps up; `0` = unlimited. Soft cap (may overshoot 1–2 under concurrency). | `12` |
+| `FETCHD_DEFAULT_MAX_BYTES` | fetchd | per-call body cap when the worker passes no `max_bytes` | `65536` (64 KB) |
+| `FETCHD_HARD_MAX_BYTES` | fetchd | absolute body ceiling, applied even when the worker raises `max_bytes` | `524288` (512 KB) |
+| `DEBOUNCE_S` | loop-engine | higher coalesces worker writes into fewer planner wakes (each wake re-reads the whole graph) | `20` |
+
+To see the planner-vs-worker split for a task (workers are typically ~95%):
+
+```bash
+kubectl -n kagent exec deploy/graphd -- python3 -c "
+import sqlite3; d=sqlite3.connect('/data/graph.db')
+for r in d.execute('SELECT role, COUNT(*), SUM(tokens) FROM usage GROUP BY role'): print(r)"
+```
+
 ---
 
 ## 7. The control API: tasks, findings, reports

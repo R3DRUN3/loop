@@ -151,10 +151,18 @@ def _split_key(ref: str) -> tuple[str, str]:
 
 
 class Store:
-    def __init__(self, path: str = ":memory:", evidence_mode: str = "strict", lease_ttl_s: float = 480):
+    def __init__(self, path: str = ":memory:", evidence_mode: str = "strict", lease_ttl_s: float = 480,
+                 max_tool_calls_per_intent: int = 0):
         if evidence_mode not in EVIDENCE_MODES:
             raise ValueError(f"evidence_mode must be one of {EVIDENCE_MODES}")
         self.evidence_mode, self.lease_ttl_s = evidence_mode, float(lease_ttl_s)
+        # Deterministic per-intent budget for EXPENSIVE (lease-gated) tool calls: fetch/scan/recon.
+        # kagent re-sends the whole turn transcript on every reasoning step, so one worth of tool
+        # output is paid again on each later step -- worker cost grows ~ (tool calls)^2. Once an intent
+        # hits this many recorded tool outputs, check_lease refuses further expensive calls (writes and
+        # complete_intent still work), so the worker wraps up and the planner continues the rest in a
+        # fresh, short turn. 0 = unlimited (old behavior). Does not gate add_fact/add_finding.
+        self.max_tool_calls_per_intent = int(max_tool_calls_per_intent)
         self.db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
         self.db.row_factory = sqlite3.Row
         self.lock = threading.RLock()
@@ -426,6 +434,15 @@ class Store:
                 it, t = self._lease(self.db, lease)
             except PermissionError:
                 return {"valid": False}
+            if self.max_tool_calls_per_intent:
+                n = self.db.execute("SELECT COUNT(*) c FROM tool_outputs WHERE intent_id=?",
+                                    (it["id"],)).fetchone()["c"]
+                if n >= self.max_tool_calls_per_intent:
+                    return {"valid": False, "reason": (
+                        f"tool-call budget for this intent reached ({n}/{self.max_tool_calls_per_intent} "
+                        "fetch/scan/recon calls). Do NOT retry this tool. Record what you found with "
+                        "add_fact/add_finding (verbatim evidence) and call complete_intent now; the "
+                        "planner will dispatch a focused follow-up intent if more work is needed.")}
             return {"valid": True, "task_id": t["id"], "intent_id": it["id"],
                     "lease_expires": it["lease_expires"],
                     "targets": json.loads(t["targets"] or "[]")}  # scope travels with the lease check

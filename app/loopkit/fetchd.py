@@ -37,7 +37,14 @@ from starlette.responses import PlainTextResponse
 from . import netguard
 from .toolgate import leased
 
-HARD_MAX_BYTES = 5_000_000
+# Token knobs (env-configurable; see .env.example / deploy/25-fetchd.yaml):
+#   FETCHD_DEFAULT_MAX_BYTES  the per-call body cap the worker gets when it does not pass max_bytes.
+#     Small by default: a page body is re-sent on every later reasoning step of a worker turn, so a
+#     big default is a top token sink. The worker can still raise max_bytes per call when a check needs it.
+#   FETCHD_HARD_MAX_BYTES     absolute ceiling per body, applied even when the worker raises max_bytes
+#     itself (a single 1-5 MB body dragged into a turn was a top token sink). Raise if a check needs more.
+DEFAULT_MAX_BYTES = int(os.environ.get("FETCHD_DEFAULT_MAX_BYTES", "65536"))
+HARD_MAX_BYTES = int(os.environ.get("FETCHD_HARD_MAX_BYTES", "524288"))
 TIMEOUT_S = float(os.environ.get("FETCHD_TIMEOUT_S", "30"))
 UA = os.environ.get("FETCHD_USER_AGENT", "loopkit-fetchd/1.0")
 
@@ -121,7 +128,7 @@ def _do(method: str, url: str, headers: dict | None, body: str, max_bytes: int,
 
 @mcp.tool()
 @leased
-def fetch_url(lease: str, url: str, max_bytes: int = 65_536) -> dict:
+def fetch_url(lease: str, url: str, max_bytes: int = DEFAULT_MAX_BYTES) -> dict:
     """GET a web URL from outside the sandbox, following redirects (up to 5). Returns status,
     final_url, content_type, the FULL response headers, set_cookie (list), body text, elapsed_ms
     and the redirect chain; binary bodies come back as body_base64. Use for pages, APIs,
@@ -137,7 +144,7 @@ def fetch_url(lease: str, url: str, max_bytes: int = 65_536) -> dict:
 @mcp.tool()
 @leased
 def http_request(lease: str, method: str, url: str, headers: dict | None = None,
-                 body: str = "", max_bytes: int = 65_536,
+                 body: str = "", max_bytes: int = DEFAULT_MAX_BYTES,
                  follow_redirects: bool = False, max_redirects: int = 10) -> dict:
     """Make an arbitrary HTTP(S) request from outside the sandbox -- the worker's closest thing to
     curl. `method` is any verb (GET/POST/PUT/DELETE/HEAD/PATCH/OPTIONS...). `headers` is a dict

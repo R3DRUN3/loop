@@ -51,6 +51,16 @@ Every tool on these servers takes the worker's **`lease`** as its first argument
 forged leases get nothing, then records the output under it, which is what finding evidence is
 grounded against. See [security.md](security.md#evidence-required-findings).
 
+The lease check also enforces a **per-intent tool-call budget** (`MAX_TOOL_CALLS_PER_INTENT`,
+default `12`). Once an intent has made that many fetch/scan/recon calls, further ones are refused
+with a message telling the worker to record its findings and call `complete_intent`; writes
+(`add_fact`/`add_finding`) and `complete_intent` are never blocked, so the worker always finishes
+cleanly and the planner continues any leftover work in a fresh, short intent. This bounds the
+dominant token cost (worker cost grows ~ with the *square* of the tool-call count, since kagent
+re-sends the whole turn transcript on each step). It is a **soft** cap: under concurrent tool calls
+an intent may overshoot by one or two before the count catches up. Set `0` to disable. See
+[commands.md](commands.md#token--cost-knobs).
+
 ## fetchd: reach any web host
 
 `app/loopkit/fetchd.py`, `deploy/25-fetchd.yaml`. Tools:
@@ -68,7 +78,10 @@ Notes:
 - **External only.** Every URL goes through netguard (see above). Redirects are followed
   **manually**, re-checking each hop against the same guard, so a 302 to an internal IP is refused
   too. (`FETCHD_ALLOW_PRIVATE=1` still works as an alias of `LOOP_ALLOW_PRIVATE=1`.)
-- Caps response size (`max_bytes`, hard ceiling 5 MB).
+- Caps response size: `max_bytes` defaults to 64 KB (`FETCHD_DEFAULT_MAX_BYTES`) and the worker can
+  raise it per call up to the hard ceiling of 512 KB (`FETCHD_HARD_MAX_BYTES`). Both are env-tunable
+  (see [commands.md](commands.md#token--cost-knobs)); a page body is re-sent on every later reasoning
+  step of a turn, so keeping it small is a major token saver.
 - Not curl-complete: no client certs, proxies, HTTP/2 prior-knowledge or raw request lines. If you
   need those, add a curl-subprocess tool (see the fetchd pattern) rather than widening this one.
 

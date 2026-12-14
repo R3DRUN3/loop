@@ -21,6 +21,13 @@ export TASK_BUDGET_TOKENS="${TASK_BUDGET_TOKENS:-50000000}"
 # Higher = fewer planner wakes = fewer full graph_overview re-reads = fewer tokens. envsubst has no
 # default syntax, so apply the 20s default here when .env leaves DEBOUNCE_S unset.
 export DEBOUNCE_S="${DEBOUNCE_S:-20}"
+# Token knobs (envsubst has no default syntax; apply shipped defaults when .env leaves them unset):
+#   MAX_TOOL_CALLS_PER_INTENT  cap on expensive (fetch/scan/recon) calls per intent; 0 = unlimited.
+#     Worker cost grows ~ (tool calls)^2, so this bounds the biggest token sink. (graphd)
+#   FETCHD_DEFAULT_MAX_BYTES / FETCHD_HARD_MAX_BYTES  per-call body cap / absolute ceiling. (fetchd)
+export MAX_TOOL_CALLS_PER_INTENT="${MAX_TOOL_CALLS_PER_INTENT:-12}"
+export FETCHD_DEFAULT_MAX_BYTES="${FETCHD_DEFAULT_MAX_BYTES:-65536}"
+export FETCHD_HARD_MAX_BYTES="${FETCHD_HARD_MAX_BYTES:-524288}"
 
 build_images() {
   docker build -t "$1" .
@@ -73,7 +80,7 @@ fi
 # Parameterized manifests (image / pull policy / service account) -> envsubst -> apply.
 # 28-tool-egress: the NetworkPolicy that keeps the tool pods off private ranges.
 for f in 20-graphd 25-fetchd 26-scand 27-reconsd 28-tool-egress 40-engine; do
-  envsubst '${LOOPKIT_IMAGE} ${SCAND_IMAGE} ${RECON_IMAGE} ${IMAGE_PULL_POLICY} ${SERVICE_ACCOUNT} ${SCAND_SERVICE_ACCOUNT} ${RECON_SERVICE_ACCOUNT} ${TASK_BUDGET_TOKENS} ${DEBOUNCE_S}' \
+  envsubst '${LOOPKIT_IMAGE} ${SCAND_IMAGE} ${RECON_IMAGE} ${IMAGE_PULL_POLICY} ${SERVICE_ACCOUNT} ${SCAND_SERVICE_ACCOUNT} ${RECON_SERVICE_ACCOUNT} ${TASK_BUDGET_TOKENS} ${DEBOUNCE_S} ${MAX_TOOL_CALLS_PER_INTENT} ${FETCHD_DEFAULT_MAX_BYTES} ${FETCHD_HARD_MAX_BYTES}' \
     < "deploy/$f.yaml" | kubectl apply -f -
 done
 

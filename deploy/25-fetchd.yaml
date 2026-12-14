@@ -21,6 +21,11 @@ spec:
           command: ["python", "-m", "loopkit.fetchd"]
           env:
             - {name: PORT, value: "8080"}
+            # Token knobs (see .env / app/loopkit/fetchd.py). A page body is re-sent on every later
+            # reasoning step of a worker turn, so body size is a top token sink: DEFAULT is the per-call
+            # cap when the worker passes no max_bytes; HARD is the absolute ceiling even when it does.
+            - {name: FETCHD_DEFAULT_MAX_BYTES, value: "${FETCHD_DEFAULT_MAX_BYTES}"}
+            - {name: FETCHD_HARD_MAX_BYTES, value: "${FETCHD_HARD_MAX_BYTES}"}
             # graphd address comes from the GRAPHD_SERVICE_HOST/PORT env Kubernetes injects (no DNS;
             # see toolgate.py). Set GRAPHD_URL here to override.
             - name: TOOL_TOKEN        # tool-server API secret (scripts/30-deploy.sh creates it)

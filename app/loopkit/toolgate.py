@@ -55,8 +55,11 @@ def run(lease: str, tool: str, fn):
     except Exception as e:  # fail closed: no graphd, no scanning
         raise ToolError(f"cannot verify lease with graphd ({e!r}); refusing to run {tool}") from e
     if not valid:
-        raise ToolError("invalid or expired lease: pass the exact lease from your task message. "
-                              "Tools only run while your intent is running.")
+        # graphd may explain WHY (e.g. per-intent tool-call budget reached); surface that verbatim so
+        # the worker wraps up instead of retrying. Fall back to the generic lease message otherwise.
+        raise ToolError(body.get("reason") or
+                        "invalid or expired lease: pass the exact lease from your task message. "
+                        "Tools only run while your intent is running.")
     # the task's authorized-target allowlist travels with the lease check; empty => no restriction
     with netguard.scope(body.get("targets")):
         result = fn()

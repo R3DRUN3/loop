@@ -115,19 +115,22 @@ Three invariants are enforced in graphd, not in prompts:
 | Var | Default | Meaning |
 |---|---|---|
 | `WORKERS` | `2` | Max intents run in parallel. |
-| `DEBOUNCE_S` | `3` | Quiet period before waking the planner after a graph change. |
+| `DEBOUNCE_S` | `3` (manifest sets `20`) | Quiet period before waking the planner after a graph change. Higher = fewer planner wakes = fewer full `graph_overview` re-reads = fewer tokens. |
 | `POLL_S` | `2` | Engine poll interval. |
 | `INTENT_TIMEOUT_S` | `420` | Per-intent worker timeout. Leases are claimed with a TTL of this + 30 s. |
 | `PLANNER_TIMEOUT_S` | `300` | Planner call timeout. |
 | `PLANNER_RETRIES` | `2` | Empty planner turns (no work queued, no verdict) tolerated before wrap-up. |
-| `TASK_BUDGET_TOKENS` | `600000` (manifest sets `100000000`) | Total token budget per task. |
+| `TASK_BUDGET_TOKENS` | `600000` (deploy sets `50000000`) | Total token budget per task. |
 | `RESERVE_TOKENS` | `40000` | Headroom to let the planner wrap up before the budget hits zero. |
 | `GRAPHD_URL`, `KAGENT_URL`, `KAGENT_NAMESPACE`, `PLANNER_AGENT`, `WORKER_AGENT` | cluster defaults | Wiring. |
 
 **graphd** env: `EVIDENCE_MODE` (`strict` or `flag`, default `strict`), `LEASE_TTL_S` (default lease
-lifetime when the claimer gives none, `480`), `TOOL_TOKEN` (tool-server API secret), `API_USER`/`API_PASSWORD` (control-API Basic auth;
-empty password = open, dev only), `DB_PATH`.
-**Tool servers** env: `GRAPHD_URL` (optional; defaults to the injected `GRAPHD_SERVICE_HOST`, so no DNS needed), `TOOL_TOKEN`, `LEASE_GATE=0` to run standalone without graphd, `LOOP_ALLOW_PRIVATE=1` (turn the external-only check off; offline tests only).
+lifetime when the claimer gives none, `480`), `MAX_TOOL_CALLS_PER_INTENT` (default `12`; cap on
+expensive fetch/scan/recon calls one intent may make before the worker is told to wrap up — kagent
+re-sends the whole turn transcript each step, so worker tokens grow with the *square* of the tool-call
+count; `0` = unlimited; see [commands.md](commands.md#token--cost-knobs)), `TOOL_TOKEN` (tool-server
+API secret), `API_USER`/`API_PASSWORD` (control-API Basic auth; empty password = open, dev only), `DB_PATH`.
+**Tool servers** env: `GRAPHD_URL` (optional; defaults to the injected `GRAPHD_SERVICE_HOST`, so no DNS needed), `TOOL_TOKEN`, `LEASE_GATE=0` to run standalone without graphd, `LOOP_ALLOW_PRIVATE=1` (turn the external-only check off; offline tests only). **fetchd** also: `FETCHD_DEFAULT_MAX_BYTES` (per-call body cap when the worker passes no `max_bytes`, default `65536`) and `FETCHD_HARD_MAX_BYTES` (absolute ceiling even when it does, default `524288`).
 
 ## ARTEX → Kubernetes mapping
 
