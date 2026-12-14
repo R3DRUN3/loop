@@ -20,6 +20,14 @@ what hasn't, and the known constraints, so nothing in the README over-promises.
   through the out-of-sandbox tool servers and writing facts back — and terminated on a reasoned
   `judge_goal` verdict (`done`/`proven`) with the correct result. This supersedes the earlier run,
   which used the since-removed Kubernetes-hygiene demo and k8s tools.
+- **Live web-app assessment with lease-gating + `strict` grounding**: on the same live cluster, a
+  `run-task.sh` web pentest of a scoped external Flask app (exposed via Tailscale Funnel on a public
+  `*.ts.net` URL) ran the full cycle to a `done`/`proven` verdict and produced 10+ confirmed
+  findings (path traversal, SECRET_KEY disclosure, forged-session privilege escalation, UNION SQLi,
+  stored/reflected XSS, broken function-level authz, IDOR). This exercised **lease-gated tools** and
+  **`strict` evidence grounding** on a live run for the first time: every worker tool call carried a
+  valid lease and findings were recorded with evidence quoted verbatim from recorded tool output
+  (`grounded` counts), confirming both hold live and not just offline.
 - **Worker web access**: `fetchd` deploys, the worker's `RemoteMCPServer` discovers its tools, and
   `fetch_url` returns HTTP 200 for both `example.com` and a CNAME host (`juice-shop.herokuapp.com`)
   that the per-origin `EgressPolicy` could never reach. `http_request` is curl-grade (any verb,
@@ -44,14 +52,9 @@ what hasn't, and the known constraints, so nothing in the README over-promises.
 - **Auto-seeded recon + planner retries** (so a run no longer dies producing nothing) are tested
   offline (`seed`, `LATE_DISPATCH` recovery) and on the live cluster, but their quality depends on
   the planner model dispatching distinct, non-overlapping follow-ups.
-- **Lease-gated tools and evidence grounding are tested offline only.** They haven't been run on the
-  live cluster yet. Watch whether the model passes `lease` to every tool and quotes verbatim
-  enough for `strict` mode.
 - **External-only targets.** netguard is covered offline (private/metadata/CGNAT addresses, CIDR
   overlap, internal names, `run_nmap` option parsing). The `loop-tools-egress` NetworkPolicy depends
   on the CNI enforcing it; check with a tool pod that private addresses are unreachable.
-- **Evidence defaults to `strict`.** Now that every worker tool is lease-gated this should hold, but
-  it hasn't yet been watched on a live run: a model that paraphrases quotes will see findings rejected.
 - **Overrunning actors aren't cancelled remotely.** After the lease dies they can't write or use
   tools, but their A2A turn runs until kagent ends it.
 
