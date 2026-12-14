@@ -96,7 +96,7 @@ You can test this right now on a local k3s cluster.
 `python3` venv for the offline tests.  
 
 > [!TIP]  
-> First deployment from scratch will take several minutes, go touch grass in the meanwhile!  
+> First deployment from scratch will take several minutes (especially the kagent installation), go touch grass in the meanwhile!  
 
 ```bash
 cp .env.example .env            # fill FOUNDRY_* (or your model), keep FLAVOR=k3d
