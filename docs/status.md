@@ -33,15 +33,24 @@ what hasn't, and the known constraints, so nothing in the README over-promises.
   that the per-origin `EgressPolicy` could never reach. `http_request` is curl-grade (any verb,
   caller headers, full response headers, controllable + re-guarded redirects, binary as base64);
   its redirect handling and full-header return are covered in `tests/e2e.py`.
+- **Air-gapped EKS deploy (`cloud` flavor)**: the Terraform stack in `infra/eks/` stands up a
+  private **EKS 1.37** cluster -> private-only API endpoint, nodes egress-only through a NAT gateway,
+  access over a Tailscale subnet router, **no public ingress** — and on its **AL2023 x86_64**
+  managed nodes kagent 1.0.2's gVisor Agent Substrate comes up with **no node tuning** (no
+  `/var/lib/ate` workaround: real xfs root). `30-deploy.sh cloud` deployed loop from ECR, both
+  agents reached `Ready=True`, and a `run-task.sh` task dispatched and ran. First live non-k3d
+  cluster; resolves the substrate-portability question for EKS.  
 - **Security tooling**: all four `reconsd` tools run live (httpx fingerprint, katana crawl, nuclei
   targeted scan with ~14k templates baked into the image) and the worker binds them; `scand`/nmap
   present and wired.
 
 ## Not verified / out of scope
 
-- **Non-k3d clusters**: kind/minikube/cloud/OpenShift are validated only by manifest render +
+- **Non-k3d clusters**: kind/minikube/OpenShift are validated only by manifest render +
   `kubectl --dry-run`, not applied to live clusters of those types. The gVisor Agent Substrate coming
-  up there is kagent's concern (see below).
+  up there is kagent's concern (see below).  
+  **EKS is now verified live**: see Verified, above, and
+  [`infra/eks/`](../infra/eks/).
 - **CRD field names against *your* kagent**: run `kubectl explain agenttemplate.spec` and
   `kubectl apply --dry-run=server -f deploy/` on your install to confirm.
 - **Tool calling on other models**: verified on Foundry DeepSeek; other `ModelConfig`s should work
@@ -61,7 +70,8 @@ what hasn't, and the known constraints, so nothing in the README over-promises.
 - **Kubernetes >= 1.37** required (kagent 1.0: `PodCertificateRequest` / `ClusterTrustBundle` GA).
 - **Substrate needs a non-overlay `/var/lib/ate`** on nested/local nodes (k3d/kind/minikube-docker),
   or golden actor builds fail with `mknodat: operation not permitted`. `00-cluster.sh` mounts tmpfs
-  for k3d; replicate for other local flavors. See [deployment.md](deployment.md).
+  for k3d; replicate for other local flavors. Real-node clusters don't need it — confirmed on EKS
+  AL2023 (real xfs root). See [deployment.md](deployment.md).
 - **graphd** is one replica on SQLite (the default). Use `DB=postgres|external` for several replicas.
   The bundled Postgres (`DB=postgres`) is one pod, not HA: use an operator or a managed database
   (`DB=external`) for that. **loop-engine** is still one replica.

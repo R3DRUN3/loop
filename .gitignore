@@ -3,3 +3,10 @@ __pycache__/
 *.pyc
 loop-report-task_*
 graph.db
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+!terraform.tfvars.example
+crash.log
+.terraform.tfstate.lock.info

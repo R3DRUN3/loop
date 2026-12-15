@@ -36,7 +36,7 @@ untrusted data.
 
 > [!WARNING]  
 > Loop is currently in the early stages of development.  
-> Its functionality has been tested end-to-end on a local k3s v1.37 + kagent 1.0.2 cluster.  
+> Its functionality has been tested end-to-end on a local k3s v1.37 + kagent 1.0.2 cluster, as well as on an [eks cluster](./infra/eks/).    
 > However, the software may still contain bugs, and the architecture might be subjected to change as development progresses.   
 > See [docs/status.md](docs/status.md) for exactly what is and isn't proven.
 
