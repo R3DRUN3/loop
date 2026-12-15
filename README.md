@@ -78,7 +78,8 @@ flowchart LR
 ```
 
 - **`graphd`** is the shared memory: asset graph, exploration graph (goal/intent/fact/finding),
-  anchors and a coverage ledger, on SQLite. Also the engine's work queue.
+  anchors and a coverage ledger, on SQLite (one replica) or Postgres (several). Also the engine's
+  work queue.
 - **`loop-engine`** is event-driven orchestrator: debounce, claim intents to workers with leases,
   token budget, termination.
 - **planner / worker** are kagent agents with disjoint, least-privilege toolsets.
@@ -99,7 +100,7 @@ You can test this right now on a local k3s cluster.
 > First deployment from scratch will take several minutes (especially the kagent installation), go touch grass in the meanwhile!  
 
 ```bash
-cp .env.example .env            # fill FOUNDRY_* (or your model), keep FLAVOR=k3d
+cp .env.example .env            # fill FOUNDRY_* (or your model), keep FLAVOR=k3d and change all required env vars.
 
 scripts/00-cluster.sh            # create k3d on k3s >= 1.37 (+ tmpfs for the substrate)
 scripts/10-kagent.sh             # install kagent + Agent Substrate

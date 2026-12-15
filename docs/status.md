@@ -62,7 +62,9 @@ what hasn't, and the known constraints, so nothing in the README over-promises.
 - **Substrate needs a non-overlay `/var/lib/ate`** on nested/local nodes (k3d/kind/minikube-docker),
   or golden actor builds fail with `mknodat: operation not permitted`. `00-cluster.sh` mounts tmpfs
   for k3d; replicate for other local flavors. See [deployment.md](deployment.md).
-- **graphd** is a single SQLite replica (one writer); swap `store.py` for Postgres to scale.
+- **graphd** is one replica on SQLite (the default). Use `DB=postgres|external` for several replicas.
+  The bundled Postgres (`DB=postgres`) is one pod, not HA: use an operator or a managed database
+  (`DB=external`) for that. **loop-engine** is still one replica.
 - **kagent A2A auth defaults to `insecure`**: keep port 8083 cluster-internal.
 - **Per-task scope is opt-in**: internal targets are always refused, and a task created with
   `targets` is also restricted to that authorized allowlist. With no `targets` any public host is

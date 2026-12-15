@@ -78,6 +78,25 @@ IMAGE_REGISTRY=ghcr.io/you scripts/20-model.sh
 IMAGE_REGISTRY=ghcr.io/you scripts/30-deploy.sh cloud     # or: openshift / kind / minikube
 ```
 
+## Storage: SQLite or Postgres
+
+`DB` in `.env` picks graphd's database (`scripts/30-deploy.sh` reads it):
+
+| `DB` | graphd | Database | Use it for |
+|---|---|---|---|
+| `sqlite` (default) | 1 replica, `Recreate` | SQLite file on the `graphd-data` PVC | local dev, single node, simplest |
+| `postgres` | `GRAPHD_REPLICAS` (default 2), rolling updates with no downtime | bundled `loop-postgres` StatefulSet (`deploy/15-postgres.yaml`), password generated into the `loop-postgres` Secret | several graphd replicas; one Postgres pod, so **not HA** |
+| `external` | same as `postgres` | yours, at `DATABASE_URL` (RDS, Cloud SQL, CloudNativePG, Crunchy, ...) | HA, backups and point-in-time recovery |
+
+graphd gets the URL from the `loop-db` Secret, which the script writes for `postgres`/`external` and
+deletes for `sqlite`. A NetworkPolicy lets only graphd reach the bundled Postgres. It is separate from
+kagent's own Postgres on purpose: reinstalling kagent can't take loop's findings with it. On OpenShift,
+prefer `DB=external` with an operator-managed database; the bundled one uses the upstream `postgres`
+image as-is.
+
+**Switching an existing deployment from `sqlite` to `postgres` starts with an empty graph.** The old
+PVC is kept untouched, so switching back to `sqlite` finds the old graph again.
+
 ## Portability caveats (honest)
 
 - **The gVisor Agent Substrate is kagent's layer, not loop's.** loop's own workloads (graphd,
@@ -86,8 +105,8 @@ IMAGE_REGISTRY=ghcr.io/you scripts/30-deploy.sh cloud     # or: openshift / kind
   (EKS/AKS/GKE) and OpenShift may need node-level settings. Verified working on **k3s v1.37.3 +
   kagent 1.0.2** (with the tmpfs fix). If agents stay `Pending`/`Ready=False`, that's the substrate
   check `kubectl -n kagent get agents` and the atelet logs, not loop's pods.
-- **StorageClass:** graphd's PVC needs a default StorageClass (most flavors have one; bare upstream
-  may not).
+- **StorageClass:** graphd's PVC (`DB=sqlite`) and the bundled Postgres (`DB=postgres`) need a
+  default StorageClass (most flavors have one; bare upstream may not).
 - **OpenShift:** the shipped SCCs cover loop's pods; the substrate components may need their own.
 - **Restricted egress:** fetchd/scand/reconsd reach the internet via normal pod egress. If your
   cluster blocks pod egress or DNS, grant it to those pods: they're the only web-facing ones.

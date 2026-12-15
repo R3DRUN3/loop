@@ -19,6 +19,19 @@ PY = sys.executable
 G_PORT, K_PORT, F_PORT = 18081, 18083, 18082
 GRAPHD = f"http://127.0.0.1:{G_PORT}"
 TOOL_TOKEN = "test-tool-token"
+# Run the whole suite against Postgres by setting TEST_DATABASE_URL=postgresql://...; default SQLite.
+# The suite DROPS loopkit's tables in that database between phases: point it at a throwaway one.
+DB = os.environ.get("TEST_DATABASE_URL") or ":memory:"
+LOOPKIT_TABLES = "tasks, assets, task_assets, nodes, edges, anchors, usage, tool_outputs"
+
+
+def reset_db():
+    """Postgres is shared by every Store in this run (':memory:' SQLite is not): start each phase
+    empty so tasks left 'running' by one phase aren't picked up by a later phase's engine."""
+    if DB.startswith(("postgres://", "postgresql://")):
+        import psycopg
+        with psycopg.connect(DB, autocommit=True) as c:
+            c.execute(f"DROP TABLE IF EXISTS {LOOPKIT_TABLES}")
 procs: list[subprocess.Popen] = []
 
 
@@ -194,7 +207,7 @@ def netguard_checks():
 def store_unit_checks():
     """In-process checks of lease expiry and evidence grounding (no servers)."""
     from loopkit.store import Store
-    s = Store(":memory:", evidence_mode="flag")  # flag: exercise the labelling path
+    s = Store(DB, evidence_mode="flag")  # flag: exercise the labelling path
     tid = s.create_task("unit")["task_id"]
     s.add_intent(tid, "a", "x")
     s.add_intent(tid, "b", "x")
@@ -223,7 +236,7 @@ def store_unit_checks():
           and all({"title", "severity", "status", "grounded_count", "evidence_count", "grounding"} <= f.keys()
                   for f in fv["findings"]),
           "findings(): counted list with grounding but no raw evidence quotes")
-    tz = Store(":memory:", evidence_mode="flag")
+    tz = Store(DB, evidence_mode="flag")
     tzid = tz.create_task("binary-evidence", seed=False)["task_id"]
     tz.add_intent(tzid, "bin", "x")
     bl = tz.claim_next(tzid)
@@ -237,7 +250,7 @@ def store_unit_checks():
     check(s.intent_status(a["id"]) == "failed" and b and b["lease_expires"] > time.time() + 400,
           "claim reaps expired intent to failed; default TTL applies to new leases")
     # seeding: a fresh task starts with one claimable recon intent, so work begins without the planner
-    seeded = Store(":memory:")
+    seeded = Store(DB)
     ts = seeded.create_task("audit example.com", seed_assets=["host:example.com"])["task_id"]
     first = seeded.claim_next(ts)
     check(first is not None and "survey" in first["title"].lower() and seeded.state(ts)["pending"] == 0,
@@ -245,7 +258,7 @@ def store_unit_checks():
     check(seeded.create_task("no seed", seed=False)["task_id"] and
           seeded.claim_next(seeded.create_task("no seed", seed=False)["task_id"]) is None,
           "seed=False leaves the graph empty (no auto intent)")
-    strict = Store(":memory:", evidence_mode="strict")
+    strict = Store(DB, evidence_mode="strict")
     t2 = strict.create_task("unit")["task_id"]
     strict.add_intent(t2, "a", "x")
     c = strict.claim_next(t2)
@@ -257,7 +270,7 @@ def store_unit_checks():
     check(rejected, "strict mode rejects a finding with ungrounded evidence")
     # per-task scope: stored on the task, validated at creation, and handed to tool servers with the
     # lease check so the gate can enforce it; the default (no targets) is an empty allowlist.
-    sc = Store(":memory:")
+    sc = Store(DB)
     scoped = sc.create_task("scoped", seed_assets=["host:example.com"], targets=["example.com", "*.example.org"])["task_id"]
     sl = sc.claim_next(scoped)
     check(sc.check_lease(sl["lease"])["targets"] == ["example.com", "*.example.org"],
@@ -271,6 +284,69 @@ def store_unit_checks():
     except ValueError:
         bad_rejected = True
     check(bad_rejected, "an invalid scope entry is rejected when the task is created")
+
+
+def concurrency_checks():
+    """Two Store instances on one database = two graphd replicas. Racing writers must not hand out
+    the same intent twice, create a duplicate intent, or duplicate a finding."""
+    import tempfile
+    import threading
+    from loopkit.store import Store
+    tmp = None
+    if DB == ":memory:":  # an in-memory SQLite db is private to its connection: share a file instead
+        tmp = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
+        url = tmp.name
+    else:
+        url = DB
+    a, b = Store(url, evidence_mode="flag"), Store(url, evidence_mode="flag")
+    try:
+        tid = a.create_task("race", seed=False)["task_id"]
+        for i in range(20):
+            a.add_intent(tid, f"intent {i}", "x")
+        claimed, errors = [], []
+
+        def claim(st):
+            try:
+                while (c := st.claim_next(tid)) is not None:
+                    claimed.append(c["id"])
+            except Exception as e:  # noqa: BLE001 - surfaced below
+                errors.append(repr(e))
+        ts = [threading.Thread(target=claim, args=(st,)) for st in (a, b, a, b)]
+        [t.start() for t in ts]
+        [t.join() for t in ts]
+        check(not errors and len(claimed) == 20 and len(set(claimed)) == 20,
+              f"racing claimers on two stores: every intent claimed exactly once ({len(claimed)}, {errors[:1]})")
+        created, errors = [], []
+
+        def dup(st):
+            try:
+                created.append(st.add_intent(tid, "Same Title", "x")["created"])
+            except Exception as e:  # noqa: BLE001
+                errors.append(repr(e))
+        ts = [threading.Thread(target=dup, args=(st,)) for st in (a, b) * 4]
+        [t.start() for t in ts]
+        [t.join() for t in ts]
+        check(not errors and created.count(True) == 1,
+              f"racing duplicate add_intent on two stores creates exactly one intent ({created}, {errors[:1]})")
+        lease = a.claim_next(tid)["lease"]
+        a.record_output(lease, "fetch_url", {"body": "Server: nginx/1.18.0 exposed"})
+        merged, errors = [], []
+
+        def finding(st):
+            try:
+                merged.append(st.add_finding(lease, "old nginx", "low", "d", ["Server: nginx/1.18.0"])["merged_into_existing"])
+            except Exception as e:  # noqa: BLE001
+                errors.append(repr(e))
+        ts = [threading.Thread(target=finding, args=(st,)) for st in (a, b) * 3]
+        [t.start() for t in ts]
+        [t.join() for t in ts]
+        check(not errors and merged.count(False) == 1 and a.findings(tid)["count"] == 1,
+              f"racing duplicate add_finding on two stores keeps one finding ({merged}, {errors[:1]})")
+    finally:
+        a.close()
+        b.close()
+        if tmp:
+            os.unlink(tmp.name)
 
 
 def run_task(goal, timeout=90, **engine_env):
@@ -294,9 +370,13 @@ def main():
     contract_check()
     api_auth_checks()
     netguard_checks()
+    reset_db()
     store_unit_checks()
+    reset_db()
+    concurrency_checks()
+    reset_db()
     try:
-        spawn(["-m", "loopkit.graphd"], {"PORT": str(G_PORT), "DB_PATH": ":memory:", "EVIDENCE_MODE": "strict",
+        spawn(["-m", "loopkit.graphd"], {"PORT": str(G_PORT), "DATABASE_URL": DB, "EVIDENCE_MODE": "strict",
                                          "TOOL_TOKEN": TOOL_TOKEN}, "graphd")
         wait_http(f"{GRAPHD}/healthz")
         spawn(["-m", "loopkit.fetchd"], {"PORT": str(F_PORT), "GRAPHD_URL": GRAPHD, "TOOL_TOKEN": TOOL_TOKEN,

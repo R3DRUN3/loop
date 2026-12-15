@@ -56,8 +56,16 @@ Engine behavior is env on `loop-engine` (`deploy/40-engine.yaml`) > parallelism 
 
 ## Scale the memory
 
-`graphd` is one SQLite replica (one writer). For higher throughput or HA, reimplement `store.py`
-against Postgres; the MCP/REST surface stays the same.
+Deploy with `DB=postgres` (bundled Postgres) or `DB=external` (your own, via `DATABASE_URL`) to run
+several graphd replicas; see [deployment.md](deployment.md#storage-sqlite-or-postgres). The MCP/REST
+surface is the same on both backends.
+
+If you change `store.py`, keep its SQL in the subset both backends accept (`?` placeholders,
+`INSERT ... ON CONFLICT DO NOTHING`, no SQLite-only functions besides `instr`, which is rewritten to
+`strpos`), and take the task's lock (`tx(tid)`, or `_lease` inside `tx()`) before any check-then-write.
+Run the suite on both: `python tests/e2e.py` and
+`TEST_DATABASE_URL=postgresql://... python tests/e2e.py` (point it at a throwaway database: the suite
+drops loopkit's tables there).
 
 ## Test your changes offline
 

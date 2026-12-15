@@ -1,0 +1,66 @@
+# Bundled Postgres for graphd (scripts/30-deploy.sh DB=postgres). One instance, data on a PVC,
+# password in the loop-postgres Secret (generated once by 30-deploy.sh and kept across redeploys).
+#
+# This is NOT kagent's own Postgres: that one belongs to kagent and follows its upgrades. Keeping
+# loop's data in its own instance means a kagent reinstall can't take findings with it.
+#
+# A single instance makes graphd replicas possible, but it is not highly available. For real HA and
+# backups, run Postgres with an operator (CloudNativePG, Crunchy) or a managed service and deploy with
+# DB=external DATABASE_URL=postgres://... instead of this file.
+apiVersion: v1
+kind: Service
+metadata: {name: loop-postgres, namespace: kagent}
+spec:
+  selector: {app: loop-postgres}
+  ports: [{port: 5432, targetPort: 5432}]
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: loop-postgres, namespace: kagent}
+spec:
+  serviceName: loop-postgres
+  replicas: 1
+  selector: {matchLabels: {app: loop-postgres}}
+  template:
+    metadata: {labels: {app: loop-postgres}}
+    spec:
+      containers:
+        - name: postgres
+          image: ${POSTGRES_IMAGE}
+          imagePullPolicy: IfNotPresent
+          env:
+            - {name: POSTGRES_USER, value: loop}
+            - {name: POSTGRES_DB, value: loop}
+            - name: POSTGRES_PASSWORD
+              valueFrom: {secretKeyRef: {name: loop-postgres, key: password}}
+            - {name: PGDATA, value: /var/lib/postgresql/data/pgdata}   # subdir: some volumes ship a lost+found
+          ports: [{containerPort: 5432}]
+          readinessProbe:
+            exec: {command: [pg_isready, -U, loop, -d, loop, -h, 127.0.0.1]}
+            periodSeconds: 5
+          livenessProbe:
+            exec: {command: [pg_isready, -U, loop, -d, loop, -h, 127.0.0.1]}
+            initialDelaySeconds: 30
+            periodSeconds: 20
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits: {memory: 1Gi}
+          volumeMounts: [{name: pgdata, mountPath: /var/lib/postgresql/data}]
+  volumeClaimTemplates:
+    - metadata: {name: pgdata}
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources: {requests: {storage: ${POSTGRES_STORAGE}}}
+---
+# Only graphd may talk to the database. Tool pods are already walled off by 28-tool-egress; this also
+# keeps every other pod in the namespace (agents, kagent itself) away from loop's data.
+# `kubectl port-forward` still works (it does not go through the pod network).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: loop-postgres-ingress, namespace: kagent}
+spec:
+  podSelector: {matchLabels: {app: loop-postgres}}
+  policyTypes: [Ingress]
+  ingress:
+    - from: [{podSelector: {matchLabels: {app: graphd}}}]
+      ports: [{protocol: TCP, port: 5432}]

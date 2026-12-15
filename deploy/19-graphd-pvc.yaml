@@ -1,0 +1,9 @@
+# graphd's SQLite file (DB=sqlite only). ReadWriteOnce: this is why a SQLite graphd is one replica.
+# Kept when you switch to DB=postgres (switching back to DB=sqlite finds the old graph intact);
+# delete it yourself once you no longer need it.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: graphd-data, namespace: kagent}
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: {requests: {storage: 1Gi}}

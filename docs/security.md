@@ -37,7 +37,8 @@ The planner and worker have **disjoint** toolsets (enforced, and checked by `tes
 ## Lease-guarded writes
 
 A worker may write to the graph only while its intent is `running`. The lease is a secret minted at
-`claim_next` inside a single SQLite transaction, so:
+`claim_next` inside a single transaction that holds the task's lock (process-wide on SQLite; a
+per-task advisory lock on Postgres, so it also holds across graphd replicas), so:
 
 - No two parallel workers can win the same intent (safe concurrency as `WORKERS` scales).
 - A forged or expired lease is rejected, so a worker can't write outside the intent it was given.

@@ -8,7 +8,7 @@ flows through one shared graph. An event-driven engine ties them together and kn
 
 | Component | Kind | Role |
 |---|---|---|
-| `graphd` | Deployment + Service (SQLite on a PVC) | Shared memory **and** work queue. Serves MCP tools to agents and a REST API to the engine. |
+| `graphd` | Deployment + Service (SQLite on a PVC, or Postgres) | Shared memory **and** work queue. Serves MCP tools to agents and a REST API to the engine. |
 | `loop-engine` | Deployment | Orchestrator: wakes the planner, claims intents to workers, tracks budget, decides termination. |
 | `loop-planner` | kagent `AgentTemplate` + `Agent` | Reads the graph, dispatches intents, judges the goal. **No** tools that touch the world. |
 | `loop-worker` | kagent `AgentTemplate` + `Agent` | Executes exactly one intent, writes results back. Holds the domain tools. Runs as a gVisor actor. |
@@ -20,7 +20,8 @@ the model is swappable without code changes.
 
 ## Data model (graphd)
 
-graphd keeps three linked structures plus bookkeeping, all in SQLite (`app/loopkit/store.py`):
+graphd keeps three linked structures plus bookkeeping in one database (`app/loopkit/store.py`):
+SQLite by default, or Postgres when `DATABASE_URL` is set (see [Scaling notes](#scaling-notes)):
 
 - **Asset graph**: what exists. Entities are `kind:key` (e.g. `pod:payments/web-1`,
   `host:example.com`), deduplicated by the program, optionally parented. Asset kinds are free-form,
@@ -129,14 +130,17 @@ lifetime when the claimer gives none, `480`), `MAX_TOOL_CALLS_PER_INTENT` (defau
 expensive fetch/scan/recon calls one intent may make before the worker is told to wrap up — kagent
 re-sends the whole turn transcript each step, so worker tokens grow with the *square* of the tool-call
 count; `0` = unlimited; see [commands.md](commands.md#token--cost-knobs)), `TOOL_TOKEN` (tool-server
-API secret), `API_USER`/`API_PASSWORD` (control-API Basic auth; empty password = open, dev only), `DB_PATH`.
+API secret), `API_USER`/`API_PASSWORD` (control-API Basic auth; empty password = open, dev only), `DATABASE_URL` (`postgresql://...`; when
+set, graphd uses Postgres and can run as several replicas), `DB_PATH` (SQLite file, used when
+`DATABASE_URL` is unset), `DB_POOL_SIZE` (Postgres connections per replica, default `10`),
+`DB_CONNECT_TIMEOUT_S` (how long startup waits for Postgres, default `60`).
 **Tool servers** env: `GRAPHD_URL` (optional; defaults to the injected `GRAPHD_SERVICE_HOST`, so no DNS needed), `TOOL_TOKEN`, `LEASE_GATE=0` to run standalone without graphd, `LOOP_ALLOW_PRIVATE=1` (turn the external-only check off; offline tests only). **fetchd** also: `FETCHD_DEFAULT_MAX_BYTES` (per-call body cap when the worker passes no `max_bytes`, default `65536`) and `FETCHD_HARD_MAX_BYTES` (absolute ceiling even when it does, default `524288`).
 
 ## ARTEX → Kubernetes mapping
 
 | ARTEX concept | loop |
 |---|---|
-| Asset graph + exploration graph + anchors + coverage ledger | `graphd` (SQLite) |
+| Asset graph + exploration graph + anchors + coverage ledger | `graphd` (SQLite or Postgres) |
 | Planner agent | `AgentTemplate/loop-planner` (graph read + `add_intent`, `judge_goal`) |
 | Worker agent | `AgentTemplate/loop-worker` (graph write + domain tools) |
 | Event-driven engine, debounce, budgets, termination | `loop-engine` (A2A to kagent) |
@@ -148,4 +152,21 @@ API secret), `API_USER`/`API_PASSWORD` (control-API Basic auth; empty password =
 ## Scaling notes
 
 - **Workers** scale with `WORKERS`; one kagent `WorkerPool` replica hosts many actors concurrently.
-- **graphd** is a single replica on SQLite (one writer). Swap `store.py` for Postgres to scale out.
+- **graphd** runs on SQLite (`DB=sqlite`, the default) or Postgres (`DB=postgres|external`), chosen
+  at deploy time. On SQLite it is one replica: a ReadWriteOnce PVC and one writer. On Postgres it
+  runs `GRAPHD_REPLICAS` replicas (default 2) with zero-downtime rolling updates. MCP runs stateless,
+  so the Service can spread requests freely. Writes that check and then insert (claiming an intent,
+  rejecting a duplicate intent, merging a duplicate finding) take a per-task Postgres advisory lock,
+  so two replicas can't race on the same task; asset upserts lock per scope. Different tasks never
+  block each other. `tests/e2e.py` runs racing writers on two stores against both backends.
+- **Tool servers** (fetchd, scand, reconsd) are stateless (every call is lease-checked against
+  graphd) and run `TOOL_REPLICAS` replicas (default 2). Rollouts never drop below current capacity,
+  and a stopping pod is given longer than the kagent MCP timeout (fetchd 120 s, scand/reconsd 390 s)
+  to finish in-flight scans. Replicas on different nodes may scan from different source IPs; set
+  `TOOL_REPLICAS=1` or use fixed NAT egress if a target's authorization pins scanner IPs.
+- graphd and the tool servers prefer spreading replicas over nodes (soft anti-affinity) and have a
+  PodDisruptionBudget (`maxUnavailable: 1`), so a node drain takes at most one replica at a time.
+- **loop-engine** is still one replica: it keeps its per-task loop state in memory. Do not scale it:
+  two engines would both drive the same tasks.
+- **loop-postgres** (`DB=postgres`) is one pod. Do not raise its replicas: that makes separate,
+  unreplicated databases. Use `DB=external` with a replicated Postgres for database HA.

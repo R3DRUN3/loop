@@ -26,7 +26,8 @@ from starlette.responses import JSONResponse, PlainTextResponse
 
 from .store import Store
 
-STORE = Store(os.environ.get("DB_PATH", ":memory:"),
+# DATABASE_URL (postgres://...) lets graphd run as several replicas; else SQLite at DB_PATH (one replica).
+STORE = Store(os.environ.get("DATABASE_URL") or os.environ.get("DB_PATH", ":memory:"),
               evidence_mode=os.environ.get("EVIDENCE_MODE", "strict"),
               lease_ttl_s=float(os.environ.get("LEASE_TTL_S", "480")),
               max_tool_calls_per_intent=int(os.environ.get("MAX_TOOL_CALLS_PER_INTENT", "12")))
@@ -212,6 +213,11 @@ def _api(fn):
 
 @mcp.custom_route("/healthz", methods=["GET"])
 async def healthz(_: Request):
+    try:
+        STORE.ping()  # not ready while the database is unreachable (matters with Postgres)
+    except Exception as e:
+        logging.getLogger("graphd").warning("healthz: database unreachable: %s", e)
+        return PlainTextResponse("database unreachable", status_code=503)
     return PlainTextResponse("ok")
 
 
@@ -332,7 +338,10 @@ def build_app():
 
 
 def main():
-    uvicorn.run(build_app(), host="0.0.0.0", port=int(os.environ.get("PORT", "8080")), log_level="info")
+    try:
+        uvicorn.run(build_app(), host="0.0.0.0", port=int(os.environ.get("PORT", "8080")), log_level="info")
+    finally:
+        STORE.close()  # with Postgres: close the pool (its threads otherwise stall exit)
 
 
 if __name__ == "__main__":

@@ -216,8 +216,11 @@ To see the planner-vs-worker split for a task (workers are typically ~95%):
 
 ```bash
 kubectl -n kagent exec deploy/graphd -- python3 -c "
-import sqlite3; d=sqlite3.connect('/data/graph.db')
-for r in d.execute('SELECT role, COUNT(*), SUM(tokens) FROM usage GROUP BY role'): print(r)"
+import os; from loopkit.store import Store
+s = Store(os.environ.get('DATABASE_URL') or os.environ['DB_PATH'])  # SQLite or Postgres, as deployed
+with s.conn() as d:
+    for r in d.execute('SELECT role, COUNT(*) n, SUM(tokens) t FROM usage GROUP BY role'): print(dict(r))
+s.close()"
 ```
 
 ---

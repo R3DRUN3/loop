@@ -7,12 +7,25 @@ apiVersion: apps/v1
 kind: Deployment
 metadata: {name: reconsd, namespace: kagent}
 spec:
-  replicas: 1
+  replicas: ${TOOL_REPLICAS}   # stateless (every call is lease-checked against graphd): any replica serves any call
+  # Never below current capacity during a rollout: the new pod is Ready before an old one stops.
+  strategy: {type: RollingUpdate, rollingUpdate: {maxUnavailable: 0, maxSurge: 1}}
   selector: {matchLabels: {app: reconsd}}
   template:
     metadata: {labels: {app: reconsd, loop-role: tool}}   # loop-role: tool -> 28-tool-egress.yaml
     spec:
       # Normal cluster DNS. (k3d-on-Tailscale patch applied by scripts/30-deploy.sh for FLAVOR=k3d.)
+      # A stopping pod finishes its in-flight calls first (uvicorn drains on SIGTERM). Above the
+      # 360s kagent MCP timeout below, so no nuclei/katana run is cut off by a rollout.
+      terminationGracePeriodSeconds: 390
+      # Spread replicas over nodes when there are several (preferred: still schedules on one node).
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector: {matchLabels: {app: reconsd}}
+                topologyKey: kubernetes.io/hostname
       serviceAccountName: ${RECON_SERVICE_ACCOUNT}
       containers:
         - name: reconsd
@@ -27,6 +40,15 @@ spec:
               valueFrom: {secretKeyRef: {name: loop-tool-token, key: token}}
           ports: [{containerPort: 8080}]
           readinessProbe: {httpGet: {path: /healthz, port: 8080}}
+---
+# Voluntary disruptions (node drain, cluster upgrade) take at most one replica down at a time.
+# maxUnavailable, not minAvailable: with a single replica a drain is still allowed.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: {name: reconsd, namespace: kagent}
+spec:
+  maxUnavailable: 1
+  selector: {matchLabels: {app: reconsd}}
 ---
 apiVersion: v1
 kind: Service

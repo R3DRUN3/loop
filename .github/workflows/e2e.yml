@@ -17,6 +17,18 @@ on:
 jobs:
   e2e:
     runs-on: ubuntu-latest
+    # The suite runs once per graphd storage backend (store.py speaks both).
+    strategy:
+      fail-fast: false
+      matrix:
+        db: [sqlite, postgres]
+    services:
+      postgres:   # used only by the postgres leg (harmless for sqlite)
+        image: postgres:17-alpine
+        env: {POSTGRES_USER: loop, POSTGRES_PASSWORD: loop, POSTGRES_DB: loop}
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U loop -d loop" --health-interval 2s --health-timeout 2s --health-retries 30
     steps:
       - uses: actions/checkout@v4
 
@@ -31,3 +43,5 @@ jobs:
       - name: Run offline e2e suite
         # e2e.py prints "ALL PASS" and exits 0 on success; exits 1 on the first failed check.
         run: python tests/e2e.py
+        env:
+          TEST_DATABASE_URL: ${{ matrix.db == 'postgres' && 'postgresql://loop:loop@127.0.0.1:5432/loop' || '' }}

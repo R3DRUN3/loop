@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Deploy loopkit to any Kubernetes flavor. Usage: scripts/30-deploy.sh [FLAVOR]
 #   FLAVOR = k3d (default) | kind | minikube | cloud | openshift
+#   DB     = sqlite (default) | postgres | external   (graphd's storage; set it in .env, see below)
 #
 # Local flavors (k3d/kind/minikube) build the images and load them into the cluster's nodes.
 # cloud/openshift push to $IMAGE_REGISTRY instead (set it in .env). OpenShift also installs the
@@ -28,6 +29,33 @@ export DEBOUNCE_S="${DEBOUNCE_S:-20}"
 export MAX_TOOL_CALLS_PER_INTENT="${MAX_TOOL_CALLS_PER_INTENT:-12}"
 export FETCHD_DEFAULT_MAX_BYTES="${FETCHD_DEFAULT_MAX_BYTES:-65536}"
 export FETCHD_HARD_MAX_BYTES="${FETCHD_HARD_MAX_BYTES:-524288}"
+# Replicas of each tool server (fetchd, scand, reconsd). They are stateless, so 2+ means a rollout or
+# a pod failure never fails a worker's tool call, and parallel scans spread over pods. Mind scanner
+# source IPs: replicas on different nodes may egress from different IPs (k3d: all the same host IP).
+export TOOL_REPLICAS="${TOOL_REPLICAS:-2}"
+case "$TOOL_REPLICAS" in ''|*[!0-9]*|0) echo "TOOL_REPLICAS must be a positive integer" >&2; exit 2 ;; esac
+# graphd storage:
+#   sqlite    one graphd replica, SQLite on a ReadWriteOnce PVC (19-graphd-pvc). Simplest; one writer.
+#   postgres  bundled Postgres (15-postgres) + GRAPHD_REPLICAS graphd replicas (default 2), rolling
+#             updates with no downtime. Not HA itself: one Postgres pod.
+#   external  your own Postgres at DATABASE_URL (RDS, Cloud SQL, CloudNativePG, ...) + GRAPHD_REPLICAS.
+# Switching sqlite -> postgres starts from an empty graph (the SQLite PVC is kept, untouched).
+DB="${DB:-sqlite}"
+export POSTGRES_IMAGE="${POSTGRES_IMAGE:-postgres:17-alpine}" POSTGRES_STORAGE="${POSTGRES_STORAGE:-2Gi}"
+case "$DB" in
+  sqlite)
+    [ "${GRAPHD_REPLICAS:-1}" = 1 ] || echo "WARNING: DB=sqlite runs one graphd replica; GRAPHD_REPLICAS ignored." >&2
+    # rollingUpdate: null clears what a previous DB=postgres deploy set (apply refuses it with Recreate).
+    export GRAPHD_REPLICAS=1 GRAPHD_STRATEGY="{type: Recreate, rollingUpdate: null}"
+    export GRAPHD_DATA_VOLUME="persistentVolumeClaim: {claimName: graphd-data}"
+    DB_MANIFESTS="19-graphd-pvc" ;;
+  postgres|external)
+    export GRAPHD_REPLICAS="${GRAPHD_REPLICAS:-2}"
+    export GRAPHD_STRATEGY="{type: RollingUpdate, rollingUpdate: {maxUnavailable: 0, maxSurge: 1}}"
+    export GRAPHD_DATA_VOLUME="emptyDir: {}"   # nothing is stored there with Postgres
+    DB_MANIFESTS=$([ "$DB" = postgres ] && echo 15-postgres || true) ;;
+  *) echo "unknown DB: $DB (sqlite|postgres|external)" >&2; exit 2 ;;
+esac
 
 build_images() {
   docker build -t "$1" .
@@ -59,6 +87,7 @@ case "$FLAVOR" in
   *) echo "unknown FLAVOR: $FLAVOR" >&2; exit 2 ;;
 esac
 echo "images: $LOOPKIT_IMAGE | $SCAND_IMAGE | $RECON_IMAGE  (pull=$IMAGE_PULL_POLICY, sa=$SERVICE_ACCOUNT/$SCAND_SERVICE_ACCOUNT/$RECON_SERVICE_ACCOUNT)"
+echo "storage: DB=$DB, graphd replicas=$GRAPHD_REPLICAS, tool replicas=$TOOL_REPLICAS"
 
 # Shared secret between graphd and the tool servers (lease checks + output recording). Generated
 # once and kept across redeploys; agents never see it.
@@ -77,12 +106,34 @@ if ! kubectl -n kagent get secret loop-api-auth >/dev/null 2>&1; then
   echo "   kubectl -n kagent get secret loop-api-auth -o jsonpath='{.data.password}' | base64 -d; echo"
 fi
 
-# Parameterized manifests (image / pull policy / service account) -> envsubst -> apply.
+# graphd's database URL (loop-db Secret, read by graphd as DATABASE_URL). No Secret = SQLite.
+case "$DB" in
+  sqlite) kubectl -n kagent delete secret loop-db --ignore-not-found ;;
+  postgres)
+    # Bundled Postgres password: generated once and kept across redeploys (it is baked into the data
+    # directory on first start, so it must not change). Hex: safe inside the URL without escaping.
+    kubectl -n kagent get secret loop-postgres >/dev/null 2>&1 || \
+      kubectl -n kagent create secret generic loop-postgres \
+        --from-literal=password="$(python3 -c 'import secrets; print(secrets.token_hex(24))')"
+    pg_pw="$(kubectl -n kagent get secret loop-postgres -o jsonpath='{.data.password}' | base64 -d)"
+    db_url="postgresql://loop:${pg_pw}@loop-postgres.kagent.svc.cluster.local:5432/loop" ;;
+  external)
+    : "${DATABASE_URL:?set DATABASE_URL in .env for DB=external (postgresql://user:pass@host:5432/db)}"
+    db_url="$DATABASE_URL" ;;
+esac
+if [ "$DB" != sqlite ]; then
+  kubectl -n kagent create secret generic loop-db --from-literal=url="$db_url" \
+    --dry-run=client -o yaml | kubectl apply -f -
+fi
+
+# Parameterized manifests (image / pull policy / service account / storage) -> envsubst -> apply.
 # 28-tool-egress: the NetworkPolicy that keeps the tool pods off private ranges.
-for f in 20-graphd 25-fetchd 26-scand 27-reconsd 28-tool-egress 40-engine; do
-  envsubst '${LOOPKIT_IMAGE} ${SCAND_IMAGE} ${RECON_IMAGE} ${IMAGE_PULL_POLICY} ${SERVICE_ACCOUNT} ${SCAND_SERVICE_ACCOUNT} ${RECON_SERVICE_ACCOUNT} ${TASK_BUDGET_TOKENS} ${DEBOUNCE_S} ${MAX_TOOL_CALLS_PER_INTENT} ${FETCHD_DEFAULT_MAX_BYTES} ${FETCHD_HARD_MAX_BYTES}' \
+for f in $DB_MANIFESTS 20-graphd 25-fetchd 26-scand 27-reconsd 28-tool-egress 40-engine; do
+  envsubst '${LOOPKIT_IMAGE} ${SCAND_IMAGE} ${RECON_IMAGE} ${IMAGE_PULL_POLICY} ${SERVICE_ACCOUNT} ${SCAND_SERVICE_ACCOUNT} ${RECON_SERVICE_ACCOUNT} ${TASK_BUDGET_TOKENS} ${DEBOUNCE_S} ${MAX_TOOL_CALLS_PER_INTENT} ${FETCHD_DEFAULT_MAX_BYTES} ${FETCHD_HARD_MAX_BYTES} ${GRAPHD_REPLICAS} ${GRAPHD_STRATEGY} ${GRAPHD_DATA_VOLUME} ${POSTGRES_IMAGE} ${POSTGRES_STORAGE} ${TOOL_REPLICAS}' \
     < "deploy/$f.yaml" | kubectl apply -f -
 done
+# graphd blocks on the database at startup: let the bundled Postgres come up first.
+[ "$DB" = postgres ] && kubectl -n kagent rollout status statefulset/loop-postgres --timeout=180s
 
 # Force new pods even when only the app code changed: the image tag is stable ($IMAGE_TAG, default
 # 'dev') and manifests may be byte-identical, so `kubectl apply` is a no-op and the old pods keep the
