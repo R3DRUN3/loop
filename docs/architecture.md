@@ -13,6 +13,7 @@ flows through one shared graph. An event-driven engine ties them together and kn
 | `loop-planner` | kagent `AgentTemplate` + `Agent` | Reads the graph, dispatches intents, judges the goal. **No** tools that touch the world. |
 | `loop-worker` | kagent `AgentTemplate` + `Agent` | Executes exactly one intent, writes results back. Holds the domain tools. Runs as a gVisor actor. |
 | `fetchd` / `scand` / `reconsd` | Deployments + Services + `RemoteMCPServer` | MCP tool servers running **outside** the sandbox (see [tools.md](tools.md)). External targets only. |
+| `searchd` (optional) | Deployment + Service + `RemoteMCPServer` | Tavily web search for the worker's research (CVEs, advisories), only with `WEB_SEARCH=tavily`. Never evidence. |
 | `28-tool-egress` | NetworkPolicy | Denies the tool pods egress to private ranges (the network half of the external-only rule). |
 
 The LLM is a kagent `ModelConfig` (`deploy/10-model.yaml`), referenced by both agent templates so
@@ -39,7 +40,8 @@ SQLite by default, or Postgres when `DATABASE_URL` is set (see [Scaling notes](#
   **coverage ledger**: which in-scope assets have been tested vs. not.
 - **`usage`**: per-role token accounting for the budget.
 - **`tool_outputs`**: every fetchd/scand/reconsd result, recorded under the worker's lease, that
-  finding evidence is grounded against.
+  finding evidence is grounded against. `web_search` results (searchd) are recorded too, for the
+  audit trail and the tool budget, but never ground evidence.
 
 Backing tables: `tasks`, `assets`, `task_assets`, `nodes`, `edges`, `anchors`, `usage`, `tool_outputs`.
 
@@ -159,7 +161,7 @@ set, graphd uses Postgres and can run as several replicas), `DB_PATH` (SQLite fi
   rejecting a duplicate intent, merging a duplicate finding) take a per-task Postgres advisory lock,
   so two replicas can't race on the same task; asset upserts lock per scope. Different tasks never
   block each other. `tests/e2e.py` runs racing writers on two stores against both backends.
-- **Tool servers** (fetchd, scand, reconsd) are stateless (every call is lease-checked against
+- **Tool servers** (fetchd, scand, reconsd, and searchd when enabled) are stateless (every call is lease-checked against
   graphd) and run `TOOL_REPLICAS` replicas (default 2). Rollouts never drop below current capacity,
   and a stopping pod is given longer than the kagent MCP timeout (fetchd 120 s, scand/reconsd 390 s)
   to finish in-flight scans. Replicas on different nodes may scan from different source IPs; set

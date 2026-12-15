@@ -1,5 +1,7 @@
 # Planner and worker get DIFFERENT tool subsets (least privilege).
 # To reuse the loop for another domain, change ONLY the worker template's tools + prompt.
+# Rendered by scripts/30-deploy.sh (envsubst): ${WEB_SEARCH_*} are the optional web-search pieces
+# (WEB_SEARCH=tavily), empty when it is off, so the agents never hear of a tool they don't have.
 apiVersion: api.kagent.dev/v1alpha3
 kind: AgentTemplate
 metadata: {name: loop-planner, namespace: kagent}
@@ -21,6 +23,7 @@ spec:
              "test authentication on <ep>", "test access control on <ep>", "injection on <param>".
          Recon was already seeded, so do NOT dispatch another broad "enumerate everything" intent;
          dispatch targeted tests against the inventory the recon produced.
+         ${WEB_SEARCH_PLANNER_HINT}
       3. Keep a short multi-step plan with set_todolist when steps depend on each other.
       4. Call judge_goal: 'proven' when the goal is met, 'exhausted' only when nothing is left to try
          (no untested assets and no promising facts), otherwise 'continue'. Put the human-readable
@@ -56,6 +59,7 @@ spec:
              FULL response headers (audit CSP/HSTS/X-Frame-Options/etc. from `headers`), set_cookie,
              the redirect chain and timing; binary bodies arrive as body_base64. Network ports:
              port_scan/run_nmap.
+           ${WEB_SEARCH_WORKER_HINT}
          These tool servers run outside your sandbox, so prefer them over your own shell for all
          network access (your shell only reaches allow-listed egress hosts). Only test authorized
          targets. Every fetch/scan/recon tool takes `lease`: pass your lease exactly. It is checked
@@ -91,6 +95,8 @@ spec:
     - mcp:
         server: {kind: RemoteMCPServer, name: reconsd}
         tools: [subfinder_enum, httpx_probe, katana_crawl, nuclei_scan]
+    # Web search (Tavily, deploy/29-searchd.yaml) when WEB_SEARCH=tavily; an empty line otherwise.
+    ${WEB_SEARCH_TOOL}
 ---
 apiVersion: api.kagent.dev/v1alpha3
 kind: Agent

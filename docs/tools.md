@@ -127,10 +127,42 @@ download). On startup reconsd re-checks the store and fetches once if it's empty
 shipped without templates still self-heals on a cluster with egress. Each exec is logged
 (`[reconsd] exec: nuclei …`) for observability.
 
+## searchd: web search (optional, Tavily)
+
+`app/loopkit/searchd.py`, `deploy/29-searchd.yaml`. **Off by default.** Turn it on with
+`WEB_SEARCH=tavily` and a [Tavily](https://tavily.com) API key in `TAVILY_API_KEY` (export it in your
+shell or put it in `.env`), then run `scripts/30-deploy.sh`. The script stores the key in the
+`loop-tavily` Secret, deploys searchd and binds one tool, `web_search`, to the **worker**. With
+`WEB_SEARCH=off` it removes all of it, and neither agent's prompt mentions web search.
+
+It is for **research**: known CVEs and advisories for a product/version the recon found, vendor docs,
+default credentials, exploit write-ups. The planner is told to fold research into the intent that
+tests it ("look up known CVEs for nginx 1.18.0, then check the target for them"), not to dispatch
+research on its own.
+
+Rules enforced in code, not prompts:
+
+- **Not evidence.** Search output is recorded under the lease (audit trail), but graphd never grounds
+  a finding's quote in it (`NON_EVIDENCE_TOOLS` in `store.py`). An advisory saying a version is
+  vulnerable proves nothing about the target: the finding must quote fetch/scan/recon output.
+- **Budgeted.** It is lease-gated like every tool, and each search counts toward
+  `MAX_TOOL_CALLS_PER_INTENT`. Results are clipped (`SEARCHD_MAX_RESULTS`, default 5, max 10;
+  `SEARCHD_MAX_CHARS` of snippet per result, default 1200) and full page content is never requested,
+  to keep tokens down. `search_depth='advanced'` costs 2 Tavily credits instead of 1.
+- **Queries leave the cluster.** They go to `api.tavily.com`, a third party. The worker is told to
+  search for products, versions and CVE ids, never target hostnames, IPs, URLs or credentials;
+  searchd refuses a query containing the lease. Don't enable it where engagement rules forbid
+  sending anything to third-party services.
+- **Same wall as the other tools.** searchd is a `loop-role: tool` pod (public egress only), with
+  `TOOL_REPLICAS` replicas.
+
+Tavily errors (bad key, rate limit, credits exhausted) reach the worker as a clear "continue without
+web search" message, so a dead key degrades the run instead of failing it.
+
 ## Cluster DNS quirk (k3d-on-Tailscale)
 
 On k3d over Tailscale, pods can't reach the CoreDNS ClusterIP over UDP/53. `scripts/30-deploy.sh`
-patches fetchd/scand/reconsd with `dnsPolicy: None` + public resolvers (`1.1.1.1`, `1.0.0.1`) for the
+patches fetchd/scand/reconsd/searchd with `dnsPolicy: None` + public resolvers (`1.1.1.1`, `1.0.0.1`) for the
 `k3d` flavor only (`deploy/flavors/k3d-dns-patch.yaml`). Other flavors use normal cluster DNS.
 
 ## The EgressPolicy still exists

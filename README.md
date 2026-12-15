@@ -83,7 +83,8 @@ flowchart LR
 - **`loop-engine`** is event-driven orchestrator: debounce, claim intents to workers with leases,
   token budget, termination.
 - **planner / worker** are kagent agents with disjoint, least-privilege toolsets.
-- **tool servers** are normal pods exposing MCP tools (web fetch, nmap, ProjectDiscovery recon)
+- **tool servers** are normal pods exposing MCP tools (web fetch, nmap, ProjectDiscovery recon,
+  and optional Tavily web search for CVE/advisory research)
   that run *outside* the sandbox so workers can reach any public host while staying contained.
   Private, in-cluster and cloud-metadata addresses are refused (`netguard` + a NetworkPolicy).
 

@@ -34,6 +34,22 @@ export FETCHD_HARD_MAX_BYTES="${FETCHD_HARD_MAX_BYTES:-524288}"
 # source IPs: replicas on different nodes may egress from different IPs (k3d: all the same host IP).
 export TOOL_REPLICAS="${TOOL_REPLICAS:-2}"
 case "$TOOL_REPLICAS" in ''|*[!0-9]*|0) echo "TOOL_REPLICAS must be a positive integer" >&2; exit 2 ;; esac
+# Optional web search for the worker (research: CVEs, advisories, docs), via Tavily.
+#   off (default)  not deployed; the agents are not told about it.
+#   tavily         deploys searchd (29-searchd) and binds web_search to the worker. Needs
+#                  TAVILY_API_KEY (export it in your shell, or put it in .env; stored in the loop-tavily Secret).
+# Results are never evidence for a finding, and queries leave the cluster to api.tavily.com.
+WEB_SEARCH="${WEB_SEARCH:-off}"
+export SEARCHD_MAX_RESULTS="${SEARCHD_MAX_RESULTS:-5}" SEARCHD_MAX_CHARS="${SEARCHD_MAX_CHARS:-1200}"
+case "$WEB_SEARCH" in
+  off) export WEB_SEARCH_TOOL="" WEB_SEARCH_PLANNER_HINT="" WEB_SEARCH_WORKER_HINT="" ;;
+  tavily)
+    : "${TAVILY_API_KEY:?WEB_SEARCH=tavily needs TAVILY_API_KEY (export it, or set it in .env)}"
+    export WEB_SEARCH_TOOL="- mcp: {server: {kind: RemoteMCPServer, name: searchd}, tools: [web_search]}"
+    export WEB_SEARCH_PLANNER_HINT="Workers can also research the web (web_search: known CVEs and advisories for a detected product and version, vendor docs, default credentials). Fold research into the intent that tests it (e.g. \"look up known CVEs for nginx 1.18.0, then check the target for them\"); never dispatch research alone, and a finding still needs proof from the target."
+    export WEB_SEARCH_WORKER_HINT="- Research: web_search finds known CVEs, advisories, default credentials and docs for a product/version you found, BEFORE you test it. Query products, versions and CVE ids only, NEVER target hostnames, IPs, URLs or credentials (queries go to a third party). Results are leads, NOT evidence: confirm on the target with fetch/scan/recon tools and quote THAT output. Each search counts toward your tool budget; search only when it changes what you test." ;;
+  *) echo "unknown WEB_SEARCH: $WEB_SEARCH (off|tavily)" >&2; exit 2 ;;
+esac
 # graphd storage:
 #   sqlite    one graphd replica, SQLite on a ReadWriteOnce PVC (19-graphd-pvc). Simplest; one writer.
 #   postgres  bundled Postgres (15-postgres) + GRAPHD_REPLICAS graphd replicas (default 2), rolling
@@ -87,7 +103,7 @@ case "$FLAVOR" in
   *) echo "unknown FLAVOR: $FLAVOR" >&2; exit 2 ;;
 esac
 echo "images: $LOOPKIT_IMAGE | $SCAND_IMAGE | $RECON_IMAGE  (pull=$IMAGE_PULL_POLICY, sa=$SERVICE_ACCOUNT/$SCAND_SERVICE_ACCOUNT/$RECON_SERVICE_ACCOUNT)"
-echo "storage: DB=$DB, graphd replicas=$GRAPHD_REPLICAS, tool replicas=$TOOL_REPLICAS"
+echo "storage: DB=$DB, graphd replicas=$GRAPHD_REPLICAS, tool replicas=$TOOL_REPLICAS, web search=$WEB_SEARCH"
 
 # Shared secret between graphd and the tool servers (lease checks + output recording). Generated
 # once and kept across redeploys; agents never see it.
@@ -126,10 +142,22 @@ if [ "$DB" != sqlite ]; then
     --dry-run=client -o yaml | kubectl apply -f -
 fi
 
+# Web search: the Tavily key Secret (re-applied, so rotating TAVILY_API_KEY takes effect on redeploy),
+# or remove everything searchd when it is off.
+if [ "$WEB_SEARCH" = tavily ]; then
+  kubectl -n kagent create secret generic loop-tavily --from-literal=api-key="$TAVILY_API_KEY" \
+    --dry-run=client -o yaml | kubectl apply -f -
+  SEARCH_MANIFESTS="29-searchd"
+else
+  SEARCH_MANIFESTS=""
+  kubectl -n kagent delete deploy/searchd svc/searchd pdb/searchd remotemcpserver/searchd secret/loop-tavily \
+    --ignore-not-found
+fi
+
 # Parameterized manifests (image / pull policy / service account / storage) -> envsubst -> apply.
 # 28-tool-egress: the NetworkPolicy that keeps the tool pods off private ranges.
-for f in $DB_MANIFESTS 20-graphd 25-fetchd 26-scand 27-reconsd 28-tool-egress 40-engine; do
-  envsubst '${LOOPKIT_IMAGE} ${SCAND_IMAGE} ${RECON_IMAGE} ${IMAGE_PULL_POLICY} ${SERVICE_ACCOUNT} ${SCAND_SERVICE_ACCOUNT} ${RECON_SERVICE_ACCOUNT} ${TASK_BUDGET_TOKENS} ${DEBOUNCE_S} ${MAX_TOOL_CALLS_PER_INTENT} ${FETCHD_DEFAULT_MAX_BYTES} ${FETCHD_HARD_MAX_BYTES} ${GRAPHD_REPLICAS} ${GRAPHD_STRATEGY} ${GRAPHD_DATA_VOLUME} ${POSTGRES_IMAGE} ${POSTGRES_STORAGE} ${TOOL_REPLICAS}' \
+for f in $DB_MANIFESTS 20-graphd 25-fetchd 26-scand 27-reconsd $SEARCH_MANIFESTS 28-tool-egress 40-engine; do
+  envsubst '${LOOPKIT_IMAGE} ${SCAND_IMAGE} ${RECON_IMAGE} ${IMAGE_PULL_POLICY} ${SERVICE_ACCOUNT} ${SCAND_SERVICE_ACCOUNT} ${RECON_SERVICE_ACCOUNT} ${TASK_BUDGET_TOKENS} ${DEBOUNCE_S} ${MAX_TOOL_CALLS_PER_INTENT} ${FETCHD_DEFAULT_MAX_BYTES} ${FETCHD_HARD_MAX_BYTES} ${GRAPHD_REPLICAS} ${GRAPHD_STRATEGY} ${GRAPHD_DATA_VOLUME} ${POSTGRES_IMAGE} ${POSTGRES_STORAGE} ${TOOL_REPLICAS} ${SEARCHD_MAX_RESULTS} ${SEARCHD_MAX_CHARS}' \
     < "deploy/$f.yaml" | kubectl apply -f -
 done
 # graphd blocks on the database at startup: let the bundled Postgres come up first.
@@ -145,6 +173,10 @@ kubectl -n kagent rollout status deploy/fetchd      --timeout=120s
 kubectl -n kagent rollout status deploy/scand       --timeout=120s
 kubectl -n kagent rollout status deploy/reconsd     --timeout=180s
 kubectl -n kagent rollout status deploy/loop-engine --timeout=120s
+if [ "$WEB_SEARCH" = tavily ]; then
+  kubectl -n kagent rollout restart deploy/searchd
+  kubectl -n kagent rollout status deploy/searchd   --timeout=120s
+fi
 
 # Worker-only egress (DNS + HTTP/HTTPS), generated from $EGRESS_ORIGINS (deny-by-default: empty = none).
 if [ -n "${EGRESS_ORIGINS:-}" ]; then
@@ -158,19 +190,21 @@ else
   kubectl -n kagent delete egresspolicy loop-egress --ignore-not-found
 fi
 
-kubectl apply -f deploy/30-agents.yaml
+envsubst '${WEB_SEARCH_TOOL} ${WEB_SEARCH_PLANNER_HINT} ${WEB_SEARCH_WORKER_HINT}' < deploy/30-agents.yaml | kubectl apply -f -
 # loop ships no demo target: it only assesses external, authorized services. Remove the old
 # in-cluster Kubernetes-hygiene demo namespace left by earlier versions.
 kubectl delete namespace loopkit-demo --ignore-not-found --wait=false
 
 # k3d-on-Tailscale only: fetchd/scand can't use the CoreDNS ClusterIP over UDP; use public resolvers.
 if [ "$FLAVOR" = k3d ]; then
-  for d in fetchd scand reconsd; do
+  for d in fetchd scand reconsd $SEARCH_MANIFESTS; do
+    d="${d#29-}"   # 29-searchd -> searchd
     kubectl -n kagent patch deploy "$d" --type merge --patch-file deploy/flavors/k3d-dns-patch.yaml
   done
   kubectl -n kagent rollout status deploy/fetchd   --timeout=120s
   kubectl -n kagent rollout status deploy/scand    --timeout=120s
   kubectl -n kagent rollout status deploy/reconsd  --timeout=180s
+  if [ "$WEB_SEARCH" = tavily ]; then kubectl -n kagent rollout status deploy/searchd --timeout=120s; fi
 fi
 
 kubectl -n kagent get agents,agenttemplates,egresspolicies

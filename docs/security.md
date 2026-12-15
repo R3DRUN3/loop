@@ -68,6 +68,9 @@ with `...`, and then every part must match. Quotes shorter than 8 characters nev
 finding carries per-quote flags and an overall `grounded | partial | ungrounded` label, shown in
 `graph_overview` and in the report, where unmatched quotes are marked `[UNGROUNDED]`.
 
+Output of the optional `web_search` tool is recorded too, but never grounds a quote: a web page about
+a CVE is not proof that the target has it (see [tools.md](tools.md#searchd-web-search-optional-tavily)).
+
 `EVIDENCE_MODE` on graphd picks the policy:
 
 | mode | ungrounded quote |
@@ -111,6 +114,10 @@ version, so the planner cannot wake itself into a runaway loop.
 - The model API key lives in a Kubernetes Secret (`scripts/20-model.sh`) and in your local `.env`,
   which is **gitignored**. It is never committed, logged, or placed in manifests.
 - Treat the graph and reports as potentially sensitive (they contain whatever the loop observed).
+- The optional Tavily key (`WEB_SEARCH=tavily`) lives in the `loop-tavily` Secret, created from your
+  environment by `scripts/30-deploy.sh`. With web search on, worker **queries** go to a third party
+  (`api.tavily.com`); the worker is told to keep engagement data out of them, but that is a prompt
+  rule, not a guarantee. Leave web search off where engagement rules forbid third-party services.
 
 ## Known security-relevant limitations
 

@@ -22,7 +22,8 @@ Design rules enforced in this file, not in prompts:
   - Evidence grounding: tool servers record every output under the caller's lease
     (`tool_outputs`). A finding's evidence quote is *grounded* only if it occurs
     verbatim in a recorded output of the same task. EVIDENCE_MODE=strict rejects
-    ungrounded quotes (the default); flag accepts them but labels them.
+    ungrounded quotes (the default); flag accepts them but labels them. Output of research tools
+    (NON_EVIDENCE_TOOLS: web_search) is recorded too, but never grounds a quote.
 
 Two backends, one set of SQL (written in the common subset, see _pg_sql for the two rewrites):
   * SQLite   (a file path or ':memory:')     one process, one writer: a process-wide RLock plus
@@ -211,6 +212,9 @@ SEED_INTENT_INSTRUCTIONS = (
     "scans here (no nuclei, no intrusive nmap) and do NOT record findings: this pass only builds the "
     "inventory the planner will dispatch targeted tests against. Stop once you have a first inventory "
     "of assets and facts.")
+# Recorded (audit trail, per-intent tool budget) but never evidence: a web page or advisory saying a
+# version is vulnerable proves nothing about the target. Findings must quote the target's own output.
+NON_EVIDENCE_TOOLS = ("web_search",)
 MIN_QUOTE_CHARS = 8          # shorter quotes prove nothing (e.g. "200", "open")
 OUTPUT_MAX_CHARS = 2_000_000  # per recorded tool output
 _ELLIPSIS = re.compile(r"\s*(?:\.\.\.|\u2026)\s*")
@@ -609,8 +613,10 @@ class Store:
         frags = _fragments(quote)
         if sum(len(f) for f in frags) < MIN_QUOTE_CHARS:
             return False
-        return all(db.execute("SELECT 1 FROM tool_outputs WHERE task_id=? AND instr(text, ?)>0 LIMIT 1",
-                              (tid, f)).fetchone() for f in frags)
+        skip = ",".join("?" * len(NON_EVIDENCE_TOOLS))
+        return all(db.execute(f"SELECT 1 FROM tool_outputs WHERE task_id=? AND tool NOT IN ({skip}) "
+                              "AND instr(text, ?)>0 LIMIT 1", (tid, *NON_EVIDENCE_TOOLS, f)).fetchone()
+                   for f in frags)
 
     def task_of_lease(self, lease: str) -> str:
         with self.conn() as db:
@@ -673,7 +679,8 @@ class Store:
                 bad = "; ".join(repr(e[:160]) for e, ok in zip(evidence, flags) if not ok)
                 raise ValueError(
                     f"evidence not found verbatim in any tool output recorded for this task: {bad}. Copy quotes "
-                    f"exactly from a fetch/scan/recon tool result (called with your lease), at least "
+                    f"exactly from a fetch/scan/recon tool result about the target (called with your lease; web_search "
+                    f"results are research, never evidence), at least "
                     f"{MIN_QUOTE_CHARS} characters; join separate parts with '...'.")
             dup = [r for r in db.execute("SELECT id,body FROM nodes WHERE task_id=? AND type='finding'", (t["id"],))
                    if _norm(json.loads(r["body"]).get("_t", "")) == _norm(title)]

@@ -59,17 +59,45 @@ def check(cond, msg):
         raise SystemExit(1)
 
 
+def render_agents(web_search: str) -> list[dict]:
+    """deploy/30-agents.yaml as scripts/30-deploy.sh renders it for WEB_SEARCH=off|tavily: the
+    ${WEB_SEARCH_*} values come from the script itself, so the test checks what really ships."""
+    script = ROOT / "scripts/30-deploy.sh"
+    out = subprocess.run(
+        ["bash", "-c", 'set -eu; eval "$(sed -n \'/^WEB_SEARCH="/,/^esac/p\' "$1")"; '
+         'printf "%s\\0%s\\0%s" "$WEB_SEARCH_TOOL" "$WEB_SEARCH_PLANNER_HINT" "$WEB_SEARCH_WORKER_HINT"', "_", str(script)],
+        env={**os.environ, "WEB_SEARCH": web_search, "TAVILY_API_KEY": "test"},
+        capture_output=True, text=True, check=True).stdout.split("\0")
+    text = (ROOT / "deploy/30-agents.yaml").read_text()
+    for name, val in zip(("WEB_SEARCH_TOOL", "WEB_SEARCH_PLANNER_HINT", "WEB_SEARCH_WORKER_HINT"), out):
+        text = text.replace("${" + name + "}", val)
+    return [d for d in yaml.safe_load_all(text) if d]
+
+
 def contract_check():
     """Tool names bound in AgentTemplates must exist in graphd (kagent does not validate them)."""
     sys.path.insert(0, str(ROOT / "app"))
     import asyncio
 
-    from loopkit import fetchd, graphd, reconsd, scand
+    from loopkit import fetchd, graphd, reconsd, scand, searchd
     served = {"graphd": {t.name for t in asyncio.run(graphd.mcp.list_tools())},
               "fetchd": {t.name for t in asyncio.run(fetchd.mcp.list_tools())},
               "scand": {t.name for t in asyncio.run(scand.mcp.list_tools())},
-              "reconsd": {t.name for t in asyncio.run(reconsd.mcp.list_tools())}}
-    docs = list(yaml.safe_load_all((ROOT / "deploy/30-agents.yaml").read_text()))
+              "reconsd": {t.name for t in asyncio.run(reconsd.mcp.list_tools())},
+              "searchd": {t.name for t in asyncio.run(searchd.mcp.list_tools())}}
+    off, on = render_agents("off"), render_agents("tavily")
+
+    def worker_of(ds):
+        return next(d for d in ds if d["kind"] == "AgentTemplate" and d["metadata"]["name"] == "loop-worker")
+
+    def servers_of(d):
+        return {tl["mcp"]["server"]["name"] for tl in d["spec"]["tools"]}
+    planner_on = next(d for d in on if d["kind"] == "AgentTemplate" and d["metadata"]["name"] == "loop-planner")
+    check("searchd" not in servers_of(worker_of(off)) and "web_search" not in str(off)
+          and "searchd" in servers_of(worker_of(on)) and "web_search" in worker_of(on)["spec"]["systemPrompt"]
+          and "web_search" in planner_on["spec"]["systemPrompt"] and "searchd" not in servers_of(planner_on),
+          "web search is opt-in: WEB_SEARCH=off binds/mentions nothing; tavily binds web_search to the worker only")
+    docs = on  # the superset: every bound tool must exist
     ok = True
     for d in docs:
         if d and d["kind"] == "AgentTemplate":
@@ -86,14 +114,14 @@ def contract_check():
                                    for t in tl["mcp"]["tools"]} for d in docs if d and d["kind"] == "AgentTemplate"}
     ok &= not (tpl["loop-planner"] & tpl["loop-worker"])
     check(ok, "tool-binding contract: templates only bind tools graphd serves; planner/worker sets disjoint")
-    unleased = [f"{srv}.{t.name}" for srv, mod in (("fetchd", fetchd), ("scand", scand), ("reconsd", reconsd))
+    unleased = [f"{srv}.{t.name}" for srv, mod in (("fetchd", fetchd), ("scand", scand), ("reconsd", reconsd),
+                                                  ("searchd", searchd))
                 for t in asyncio.run(mod.mcp.list_tools()) if "lease" not in t.input_schema.get("required", [])]
-    check(not unleased, f"every fetchd/scand/reconsd tool requires a lease ({unleased or 'ok'})")
+    check(not unleased, f"every fetchd/scand/reconsd/searchd tool requires a lease ({unleased or 'ok'})")
     # loop is an external scanner: the worker binds only graphd and lease-gated tool servers (no
     # kagent-tool-server / k8s tools that would read the cluster loop itself runs in)
-    worker = next(d for d in docs if d and d["kind"] == "AgentTemplate" and d["metadata"]["name"] == "loop-worker")
-    servers = {tl["mcp"]["server"]["name"] for tl in worker["spec"]["tools"]}
-    check(servers <= {"graphd", "fetchd", "scand", "reconsd"},
+    servers = servers_of(worker_of(on))
+    check(servers <= {"graphd", "fetchd", "scand", "reconsd", "searchd"},
           f"worker binds only graphd + lease-gated tool servers ({sorted(servers)})")
 
 
@@ -286,6 +314,95 @@ def store_unit_checks():
     check(bad_rejected, "an invalid scope entry is rejected when the task is created")
 
 
+def searchd_checks():
+    """searchd against a mocked Tavily: request shape, result clipping, error mapping, input guards;
+    and graphd's rule that web_search output is recorded but never grounds a finding."""
+    import httpx as _httpx
+
+    from loopkit import searchd
+    seen: list = []
+
+    def tavily(req: _httpx.Request) -> _httpx.Response:
+        body = json.loads(req.content)
+        seen.append((req.headers.get("authorization"), body))
+        code = {"err401": 401, "err432": 432, "err429": 429}.get(body["query"], 200)
+        if code != 200:
+            return _httpx.Response(code, json={"detail": {"error": "nope"}})
+        return _httpx.Response(200, json={
+            "query": body["query"], "answer": "nginx 1.18.0 is affected by CVE-2021-23017.",
+            "results": [{"title": f"r{i}", "url": f"https://example.org/{i}", "content": "x" * 5000,
+                         "score": 0.9, "raw_content": "SHOULD NOT LEAK"} for i in range(15)],
+            "images": [], "response_time": 0.1})
+    searchd._transport = _httpx.MockTransport(tavily)
+    old_key = os.environ.get("TAVILY_API_KEY")
+    os.environ["TAVILY_API_KEY"] = "tvly-test"
+    try:
+        r = searchd.search("lease-abc", "  nginx 1.18.0   CVE ", max_results=50, include_answer=True,
+                           include_domains=["NVD.nist.gov"])
+        auth, body = seen[-1]
+        check(auth == "Bearer tvly-test" and body["query"] == "nginx 1.18.0 CVE" and body["max_results"] == 10
+              and body["include_domains"] == ["nvd.nist.gov"] and body["include_raw_content"] is False,
+              "searchd: Bearer auth, normalized query, max_results capped at 10, no raw page content requested")
+        check(r["count"] == 10 and all(len(x["content"]) <= searchd.MAX_CHARS + 6 for x in r["results"])
+              and "SHOULD NOT LEAK" not in json.dumps(r) and "CVE-2021-23017" in r["answer"]
+              and "NOT evidence" in r["note"],
+              "searchd: results clipped (count, snippet size), answer on request, marked as non-evidence")
+        errs = {}
+        for q in ("err401", "err432", "err429"):
+            try:
+                searchd.search("l", q)
+            except ValueError as e:
+                errs[q] = str(e)
+        check("key missing or invalid" in errs.get("err401", "") and "credit limit" in errs.get("err432", "")
+              and "rate limit" in errs.get("err429", "") and all("continue without" in v for v in errs.values()),
+              "searchd: Tavily 401/432/429 become clear 'continue without web search' errors")
+        bad = []
+        for args in ((("lease-abc", "nginx lease-abc"),), (("l", ""),), (("l", "x" * 500),),
+                     (("l", "q"), {"search_depth": "deep"}), (("l", "q"), {"time_range": "decade"}),
+                     (("l", "q"), {"include_domains": [f"d{i}.com" for i in range(30)]})):
+            a, kw = args[0], (args[1] if len(args) > 1 else {})
+            try:
+                searchd.search(*a, **kw)
+                bad.append((a, kw))
+            except ValueError:
+                pass
+        os.environ["TAVILY_API_KEY"] = ""
+        try:
+            searchd.search("l", "nginx")
+            bad.append("no key")
+        except ValueError as e:
+            if "not configured" not in str(e):
+                bad.append("no key msg")
+        check(not bad, f"searchd refuses the lease in a query, empty/long queries, bad options and a missing key ({bad or 'ok'})")
+    finally:
+        searchd._transport = None
+        if old_key is None:
+            os.environ.pop("TAVILY_API_KEY", None)
+        else:
+            os.environ["TAVILY_API_KEY"] = old_key
+    # graphd: a quote found only in web_search output is NOT evidence; the same quote from a target
+    # tool is. The search still counts toward the per-intent tool budget.
+    from loopkit.store import Store
+    st = Store(DB, evidence_mode="strict", max_tool_calls_per_intent=2)
+    try:
+        tid = st.create_task("websearch-evidence", seed=False)["task_id"]
+        st.add_intent(tid, "research", "x")
+        lease = st.claim_next(tid)["lease"]
+        st.record_output(lease, "web_search", {"results": [{"content": "nginx 1.18.0 is vulnerable to CVE-2021-23017"}]})
+        try:
+            st.add_finding(lease, "vulnerable nginx", "high", "d", ["vulnerable to CVE-2021-23017"])
+            rejected = False
+        except ValueError as e:
+            rejected = "web_search" in str(e)
+        st.record_output(lease, "fetch_url", {"body": "banner says vulnerable to CVE-2021-23017 indeed"})
+        ok = st.add_finding(lease, "vulnerable nginx", "high", "d", ["vulnerable to CVE-2021-23017"])
+        check(rejected and ok["evidence_grounded"] == [True],
+              "web_search output never grounds a finding; the same quote from target output does")
+        check(not st.check_lease(lease)["valid"], "web_search calls count toward the per-intent tool budget")
+    finally:
+        st.close()
+
+
 def concurrency_checks():
     """Two Store instances on one database = two graphd replicas. Racing writers must not hand out
     the same intent twice, create a duplicate intent, or duplicate a finding."""
@@ -372,6 +489,8 @@ def main():
     netguard_checks()
     reset_db()
     store_unit_checks()
+    reset_db()
+    searchd_checks()
     reset_db()
     concurrency_checks()
     reset_db()

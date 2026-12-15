@@ -1,0 +1,63 @@
+# searchd: web search (Tavily) MCP server. OPTIONAL: scripts/30-deploy.sh applies this file only with
+# WEB_SEARCH=tavily (and removes it otherwise); the worker is bound to web_search only then.
+# Research only (CVEs, advisories, docs): results are never evidence for a finding (graphd refuses to
+# ground quotes in web_search output). Queries go to a third party (api.tavily.com).
+# A normal pod under 28-tool-egress (loop-role: tool): public egress only. See app/loopkit/searchd.py.
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: searchd, namespace: kagent}
+spec:
+  replicas: ${TOOL_REPLICAS}   # stateless (lease-checked against graphd): any replica serves any call
+  strategy: {type: RollingUpdate, rollingUpdate: {maxUnavailable: 0, maxSurge: 1}}
+  selector: {matchLabels: {app: searchd}}
+  template:
+    metadata: {labels: {app: searchd, loop-role: tool}}   # loop-role: tool -> 28-tool-egress.yaml
+    spec:
+      # A stopping pod finishes its in-flight searches first. Above the 60s kagent MCP timeout below.
+      terminationGracePeriodSeconds: 90
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector: {matchLabels: {app: searchd}}
+                topologyKey: kubernetes.io/hostname
+      serviceAccountName: ${SERVICE_ACCOUNT}
+      containers:
+        - name: searchd
+          image: ${LOOPKIT_IMAGE}
+          imagePullPolicy: ${IMAGE_PULL_POLICY}
+          command: ["python", "-m", "loopkit.searchd"]
+          env:
+            - {name: PORT, value: "8080"}
+            - {name: SEARCHD_MAX_RESULTS, value: "${SEARCHD_MAX_RESULTS}"}   # results per search (max 10)
+            - {name: SEARCHD_MAX_CHARS, value: "${SEARCHD_MAX_CHARS}"}       # snippet chars kept per result
+            - name: TAVILY_API_KEY    # scripts/30-deploy.sh creates it from $TAVILY_API_KEY
+              valueFrom: {secretKeyRef: {name: loop-tavily, key: api-key}}
+            - name: TOOL_TOKEN        # tool-server API secret (scripts/30-deploy.sh creates it)
+              valueFrom: {secretKeyRef: {name: loop-tool-token, key: token}}
+          ports: [{containerPort: 8080}]
+          readinessProbe: {httpGet: {path: /healthz, port: 8080}}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: {name: searchd, namespace: kagent}
+spec:
+  maxUnavailable: 1
+  selector: {matchLabels: {app: searchd}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: searchd, namespace: kagent}
+spec:
+  selector: {app: searchd}
+  ports: [{port: 8080, targetPort: 8080}]
+---
+apiVersion: api.kagent.dev/v1alpha3
+kind: RemoteMCPServer
+metadata: {name: searchd, namespace: kagent}
+spec:
+  description: Web search (Tavily) for research on behalf of a sandboxed worker
+  protocol: STREAMABLE_HTTP
+  url: http://searchd.kagent.svc.cluster.local:8080/mcp
+  timeout: 60s   # a search takes seconds; SEARCHD_TIMEOUT_S (30) bounds the Tavily call itself

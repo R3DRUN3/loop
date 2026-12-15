@@ -1,6 +1,6 @@
 # k3d-on-Tailscale ONLY: pods can't reach the CoreDNS ClusterIP over UDP/53, so fetchd/scand
 # can't resolve external names via cluster DNS. This patch points them at public resolvers.
-# scripts/30-deploy.sh applies it (to deploy/fetchd and deploy/scand) only when FLAVOR=k3d.
+# scripts/30-deploy.sh applies it (to the tool servers: fetchd, scand, reconsd, searchd) only when FLAVOR=k3d.
 # Do NOT bake this into the base manifests: on normal clusters it breaks in-cluster name
 # resolution and fails in restricted-egress environments.
 spec:
