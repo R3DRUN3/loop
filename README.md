@@ -11,7 +11,7 @@
 
  
 
-**An Autonomous, Kubernetes-native Offensive Security Framework.**
+**A Kubernetes-native Agentic Offensive Framework.**
 
 <br/>
 
