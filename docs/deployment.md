@@ -24,7 +24,8 @@ scripts/30-deploy.sh [flavor]    # build/ship images, deploy loop
 scripts/run-task.sh "<goal>"     # start a task, poll, print a findings table + save the full report to a file
 scripts/findings.sh <TID>        # tail a task's findings live as they land (structured, terminal-safe)
 scripts/attach.sh <TID>          # re-follow a task run-task.sh already started; save its full report
-```
+# others
+```  
 
 `.env` is gitignored and holds your API key; never commit it.  
 
