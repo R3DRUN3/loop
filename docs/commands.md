@@ -229,7 +229,7 @@ s.close()"
 
 The API is served by `graphd` on port `8080`. Port-forward once, then curl it. (The helper scripts
 each run their own port-forward on a different port -> `run-task.sh`→18080, `findings.sh`→18081,
-`attach.sh`→18082, so you can run them alongside this one.)
+`attach.sh`→18082, `stop-task.sh`→18083, so you can run them alongside this one.)
 
 ```bash
 # Terminal A: open a port-forward
@@ -281,6 +281,8 @@ scripts/findings.sh <TID>              # tail findings live; exits when the task
 scripts/findings.sh --once <TID>       # snapshot the findings table once
 scripts/findings.sh --interval 5 <TID> # poll faster
 scripts/attach.sh  <TID>               # re-follow a task; save the full report on completion
+scripts/stop-task.sh <TID> [TID ...]   # stop task(s): status -> stopped, open intents failed (leases die now)
+scripts/stop-task.sh --all             # stop every running task
 ```
 
 While a task runs, the engine log shows the loop turning. A quick progress poll without the scripts:
@@ -291,7 +293,7 @@ watch -n10 "curl -s -u \"\$AU:\$AP\" localhost:18090/api/tasks/$TID/state | pyth
 ```
 
 `status` transitions: `running` → `done` (verdict `proven`/… ) | `timeout` (budget/time exhausted) |
-`failed`. `verdict: continue` on a `timeout` means it stopped with work still open.
+`failed` | `stopped` (by `stop-task.sh`). `verdict: continue` on a `timeout` means it stopped with work still open.
 
 ---
 

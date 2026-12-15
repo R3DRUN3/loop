@@ -137,6 +137,7 @@ Watch findings land **while the task runs**: they don't wait for the final repor
 `run-task.sh` prints the task id; tail its findings live with:   
 ```bash
 scripts/findings.sh <TID>        # structured, severity-ordered, terminal-safe; exits when the task ends
+scripts/stop-task.sh <TID>       # stop a task (or --all); findings so far are kept
 scripts/attach.sh  <TID>         # re-follow a task already started; saves the full report to a file
 ```  
 Both wrap the `GET /api/tasks/<TID>/findings` endpoint (structured JSON, no raw evidence bytes) so
