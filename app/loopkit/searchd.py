@@ -2,7 +2,7 @@
 
 What it is for
 --------------
-Research, not testing: look up CVEs and advisories for a product/version the recon found, vendor
+Research, not testing: look up software source code, CVEs and advisories for a product/version the recon found, vendor
 docs, default credentials, known exploit write-ups, changelogs. The worker then TESTS the target
 with fetchd/scand/reconsd and proves findings from THAT output.
 
@@ -139,7 +139,7 @@ def web_search(lease: str, query: str, max_results: int = MAX_RESULTS, search_de
                topic: str = "general", time_range: str = "", include_domains: list[str] | None = None,
                exclude_domains: list[str] | None = None, include_answer: bool = False) -> dict:
     """Search the web (Tavily) for RESEARCH: known CVEs and advisories for a product/version you
-    found, vendor docs, default credentials, exploit write-ups, changelogs. Returns ranked results
+    found, vendor docs, default credentials, exploit write-ups, changelogs, software source code. Returns ranked results
     (title, url, a content snippet, score). Read a full page with fetch_url if you need more.
     Query for products, versions and CVE ids (e.g. "nginx 1.18.0 CVE", "CVE-2021-23017 exploit").
     NEVER put engagement data in a query (target hostnames, IPs, URLs, credentials, tokens): the

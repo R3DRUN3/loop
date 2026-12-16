@@ -96,17 +96,33 @@ Notes:
   script names/categories only, and abbreviated long options must be spelled out. Targets are
   hostnames, IPs or CIDRs (no `10.0.0.1-50` ranges).
 
-## reconsd: ProjectDiscovery recon
+## reconsd: recon (ProjectDiscovery + ffuf)
 
-`app/loopkit/reconsd.py`, `deploy/27-reconsd.yaml`, built by `deploy/recon.Dockerfile`. Four tools:
+`app/loopkit/reconsd.py`, `deploy/27-reconsd.yaml`, built by `deploy/recon.Dockerfile`. Five tools
+(ProjectDiscovery + ffuf — all userland HTTP/DNS, so ffuf shares this pod's privilege profile
+rather than needing its own):
 
 - `subfinder_enum(domain)`: passive subdomain enumeration.
 - `httpx_probe(targets)`: fast HTTP fingerprint: status, title, tech-detect, web server, TLS.
 - `katana_crawl(url)`: crawl for endpoints/URLs (JS + known files), bounded depth, standard crawler.
 - `nuclei_scan(target, …)`: **targeted** templated scanning.
+- `ffuf_fuzz(url, …)`: **active** content discovery — brute-force hidden paths/files/params from a
+  bundled wordlist (what crawling can't see: `/.git`, `config.bak`, admin panels). See below.
 
-Intended chain (encoded in the worker prompt): `subfinder → httpx → katana → nuclei`, passing the
-detected technology as nuclei `tags`.
+Intended chain (encoded in the worker prompt): `subfinder → httpx → katana + ffuf → nuclei`, passing
+the detected technology as nuclei `tags`. katana finds what the app links to; ffuf finds what it
+doesn't.
+
+### ffuf is wordlist-bounded and path-safe
+
+`ffuf_fuzz` takes a `url` containing the keyword `FUZZ` (if omitted, `/FUZZ` is appended) and a
+`wordlist` **name** — `common` (~4700, default), `raft-small`, `raft-medium` — resolved against a
+fixed in-image allowlist (`reconsd._WORDLISTS`). The agent picks a name, never a path, so `-w` can
+never be pointed at an arbitrary file. The host is netguard-checked (external-only) with the `FUZZ`
+keyword stripped first, so the authorization check runs against the real host. `match_codes` /
+`filter_codes` / `filter_size` and `-ac` auto-calibration cut soft-404 noise; `threads` and
+`rate_limit` bound load. Wordlists are baked by `recon.Dockerfile` from SecLists at build time, with
+a small inline fallback so `common` is never empty if that fetch is blocked.
 
 ### nuclei is targeted by design
 

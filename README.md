@@ -262,8 +262,8 @@ Bring your own cluster (k8s >= 1.37 with kagent installed), then run `20`/`30` a
 
 loop is not a single-purpose tool. Some things it already does or is built to do:
 
-- **Authorized external security assessment**: nmap scanning (`scand`) and ProjectDiscovery recon
-  (`reconsd`: subfinder, httpx, katana, nuclei) through sandbox-external tool pods. See
+- **Authorized external security assessment**: nmap scanning (`scand`) and recon
+  (`reconsd`: subfinder, httpx, katana, nuclei + ffuf content discovery) through sandbox-external tool pods. See
   [docs/tools.md](docs/tools.md) and the scope/authorization rules in
   [docs/security.md](docs/security.md).
 - **Web investigation**: reach and analyze any public host via `fetchd`.
