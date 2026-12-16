@@ -96,20 +96,23 @@ Notes:
   script names/categories only, and abbreviated long options must be spelled out. Targets are
   hostnames, IPs or CIDRs (no `10.0.0.1-50` ranges).
 
-## reconsd: recon (ProjectDiscovery + ffuf)
+## reconsd: recon (ProjectDiscovery + ffuf + wafw00f)
 
-`app/loopkit/reconsd.py`, `deploy/27-reconsd.yaml`, built by `deploy/recon.Dockerfile`. Five tools
-(ProjectDiscovery + ffuf — all userland HTTP/DNS, so ffuf shares this pod's privilege profile
-rather than needing its own):
+`app/loopkit/reconsd.py`, `deploy/27-reconsd.yaml`, built by `deploy/recon.Dockerfile`. Six tools
+(ProjectDiscovery + ffuf + wafw00f, all userland HTTP/DNS, so they share this pod's privilege
+profile rather than needing their own):
 
 - `subfinder_enum(domain)`: passive subdomain enumeration.
 - `httpx_probe(targets)`: fast HTTP fingerprint: status, title, tech-detect, web server, TLS.
+- `wafw00f_detect(url)`: fingerprint the WAF/CDN in front of a URL (Azure Front Door, Cloudflare,
+  AWS WAF, Akamai, …). A few crafted requests matched against known signatures; run it while
+  fingerprinting, before active probing, so later `403/406/429` responses are read correctly.
 - `katana_crawl(url)`: crawl for endpoints/URLs (JS + known files), bounded depth, standard crawler.
 - `nuclei_scan(target, …)`: **targeted** templated scanning.
 - `ffuf_fuzz(url, …)`: **active** content discovery — brute-force hidden paths/files/params from a
   bundled wordlist (what crawling can't see: `/.git`, `config.bak`, admin panels). See below.
 
-Intended chain (encoded in the worker prompt): `subfinder → httpx → katana + ffuf → nuclei`, passing
+Intended chain (encoded in the worker prompt): `subfinder → httpx (+ wafw00f) → katana + ffuf → nuclei`, passing
 the detected technology as nuclei `tags`. katana finds what the app links to; ffuf finds what it
 doesn't.
 

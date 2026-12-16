@@ -32,7 +32,9 @@ RUN mkdir -p /opt/wordlists \
       phpinfo.php server-status actuator actuator/env console uploads upload files tmp old \
       >> /opt/wordlists/common.txt
 COPY app/requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+# wafw00f (WAF/CDN fingerprinting) is pure Python; install it beside the loopkit deps so reconsd's
+# wafw00f_detect tool can shell out to it. Pinned for reproducible builds.
+RUN pip install --no-cache-dir -r requirements.txt wafw00f==2.4.2
 # Copy the ProjectDiscovery binaries AFTER pip: the Python `httpx` package installs its own
 # /usr/local/bin/httpx console-script, which would otherwise shadow PD's httpx binary.
 COPY --from=build /out/subfinder /out/httpx /out/katana /out/nuclei /out/ffuf /usr/local/bin/

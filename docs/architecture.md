@@ -52,7 +52,8 @@ Backing tables: `tasks`, `assets`, `task_assets`, `nodes`, `edges`, `anchors`, `
 
 **Worker MCP tools** (write-through-a-lease + domain tools): `get_intent`, `add_asset`, `add_fact`,
 `add_finding`, `search_facts`, `complete_intent` plus `fetch_url`/`http_request` (fetchd),
-`port_scan`/`run_nmap` (scand), `subfinder_enum`/`httpx_probe`/`katana_crawl`/`nuclei_scan`
+`port_scan`/`run_nmap` (scand),
+`subfinder_enum`/`httpx_probe`/`wafw00f_detect`/`katana_crawl`/`nuclei_scan`/`ffuf_fuzz`
 (reconsd). Every one of these is lease-gated and records its output, and none reaches the cluster
 loop runs in: loop is an external scanner (see [security.md](security.md#external-targets-only)).
 
