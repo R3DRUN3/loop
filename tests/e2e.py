@@ -314,6 +314,59 @@ def store_unit_checks():
     check(bad_rejected, "an invalid scope entry is rejected when the task is created")
 
 
+def reconsd_ffuf_checks():
+    """ffuf_fuzz argument validation, offline (ffuf is never executed). Covers the security-relevant
+    logic: the wordlist is a NAME resolved against a fixed allowlist (never an arbitrary file path),
+    the target host is netguard-checked with the FUZZ keyword stripped first (external-only), shell
+    metacharacters are rejected, and a valid call builds a well-formed argv with FUZZ appended."""
+    import tempfile
+
+    from loopkit import reconsd
+
+    def refused(fn, *a, **k):
+        try:
+            fn(*a, **k)
+            return False
+        except (PermissionError, ValueError):
+            return True
+
+    os.environ.pop("LOOP_ALLOW_PRIVATE", None)
+    raw = reconsd.ffuf_fuzz.__wrapped__           # undecorated body: no lease gate, no graphd call
+    captured, orig_run = {}, reconsd._run
+    reconsd._run = lambda argv, timeout, **kw: captured.update(argv=argv) or {"command": " ".join(argv)}
+    wl = None
+    try:
+        # path-safety: a wordlist outside the fixed allowlist (including any path) is refused.
+        check(refused(raw, "lease", "https://8.8.8.8/FUZZ", wordlist="/etc/passwd")
+              and refused(raw, "lease", "https://8.8.8.8/FUZZ", wordlist="../common")
+              and refused(raw, "lease", "https://8.8.8.8/FUZZ", wordlist="nope"),
+              "ffuf_fuzz refuses any wordlist not in the fixed allowlist (no arbitrary file paths)")
+        # external-only: internal/metadata hosts are refused even with FUZZ in the URL (the keyword
+        # is stripped before the netguard check so the real host is what's authorized).
+        check(refused(raw, "lease", "http://169.254.169.254/FUZZ", wordlist="common")
+              and refused(raw, "lease", "http://127.0.0.1/FUZZ", wordlist="common"),
+              "ffuf_fuzz refuses internal/metadata hosts (FUZZ stripped before the netguard check)")
+        # shell metacharacters in the URL are rejected before anything runs.
+        check(refused(raw, "lease", "https://8.8.8.8/FUZZ;id", wordlist="common"),
+              "ffuf_fuzz rejects shell metacharacters in the url")
+        # happy path: a valid external URL + an allow-listed wordlist builds a well-formed argv.
+        f = tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False)
+        f.write("admin\nlogin\n"); f.close(); wl = f.name
+        reconsd._WORDLISTS["_test"] = wl
+        raw("lease", "https://8.8.8.8", wordlist="_test")          # no FUZZ given -> /FUZZ appended
+        argv = captured.get("argv", [])
+        check(argv[:1] == ["ffuf"] and "https://8.8.8.8/FUZZ" in argv and wl in argv and "-ac" in argv,
+              f"ffuf_fuzz builds a well-formed ffuf argv with FUZZ appended ({argv})")
+    finally:
+        reconsd._run = orig_run
+        reconsd._WORDLISTS.pop("_test", None)
+        if wl:
+            try:
+                os.unlink(wl)
+            except OSError:
+                pass
+
+
 def searchd_checks():
     """searchd against a mocked Tavily: request shape, result clipping, error mapping, input guards;
     and graphd's rule that web_search output is recorded but never grounds a finding."""
@@ -490,6 +543,7 @@ def main():
     reset_db()
     store_unit_checks()
     reset_db()
+    reconsd_ffuf_checks()
     searchd_checks()
     reset_db()
     concurrency_checks()
