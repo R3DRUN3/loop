@@ -109,6 +109,32 @@ class Engine:
             except Exception:
                 pass
 
+    async def _drain(self, tid: str, running: set[asyncio.Task]) -> None:
+        """After the task is judged complete, finish the final planner turn's work instead of
+        cancelling it. The planner may dispatch a last intent (e.g. publish the report to SysReptor)
+        in the SAME turn it judges the goal; finalizing flips the task out of 'running', so without
+        this the just-claimed reporting worker is cancelled mid-flight and publish_report never runs.
+        Drain: claim any still-pending intent (claim leaves the task status alone and leases it
+        'running', so the lease stays valid) and await all in-flight workers. Bounded by one
+        intent_timeout; newly started workers are added to `running` so the caller still cancels
+        anything left over if the drain deadline passes. Does not wake the planner again."""
+        c = self.cfg
+        deadline = time.time() + c.intent_timeout_s + 40
+        while time.time() < deadline:
+            live = {t for t in running if not t.done()}
+            if len(live) < c.workers:
+                cl = await self.g("POST", f"/api/tasks/{tid}/claim", json={"ttl_s": c.intent_timeout_s + 30})
+                if cl["intent"]:
+                    running.add(asyncio.create_task(self.run_worker(tid, cl["intent"])))
+                    continue
+            if not live:
+                return
+            try:
+                await asyncio.wait_for(asyncio.wait(live, return_when=asyncio.FIRST_COMPLETED),
+                                       timeout=max(1.0, deadline - time.time()))
+            except (asyncio.TimeoutError, TimeoutError):
+                return
+
     # ------------------------------------------------------------- the loop
     async def run_task(self, tid: str) -> str:
         c = self.cfg
@@ -183,11 +209,19 @@ class Engine:
                     log.info("planner produced no work after %s rounds -> wrap-up round", empty_rounds)
             await asyncio.sleep(c.poll_s)
 
+        # The task left 'running' (the planner judged the goal, or the engine finished it). On a
+        # clean completion, drain first: the planner may have dispatched a final intent in that same
+        # turn -- e.g. publishing the report to SysReptor -- which is pending or just-claimed, and
+        # cancelling now would kill it mid-flight (the bug where publish_report never ran). Let that
+        # work finish, then cancel whatever is still left. Not for timeout/stalled/failed: those
+        # stop as soon as possible and run no further intents.
+        final = (await self.state(tid))["status"]
+        if final in ("done", "exhausted"):
+            await self._drain(tid, running)
         for t in running:
             t.cancel()
         if planner_task and not planner_task.done():
             planner_task.cancel()
-        final = (await self.state(tid))["status"]
         log.info("task %s: end status=%s", tid, final)
         return final
 
