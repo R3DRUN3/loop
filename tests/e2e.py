@@ -254,11 +254,15 @@ def store_unit_checks():
     a = s.claim_next(tid, ttl_s=0.2)
     s.record_output(a["lease"], "fetch_url", {"status": 200, "body": "Server: nginx/1.18.0\nX-Powered-By: PHP/7.2.1\n"})
     r = s.add_finding(a["lease"], "old php", "medium", "d",
-                      ["X-Powered-By: PHP/7.2.1", "nginx/1.18.0 ... PHP/7.2.1", "PHP 7.2", "200"])
+                      ["X-Powered-By: PHP/7.2.1", "nginx/1.18.0 ... PHP/7.2.1", "PHP 7.2", "200"],
+                      impact="attacker learns exact versions", poc="curl -sI http://target/")
     check(r["evidence_grounded"] == [True, True, False, False],
           f"grounding: verbatim + '...' fragments pass; paraphrase and too-short quotes fail ({r['evidence_grounded']})")
     check("partial" in str(s.overview(tid)["findings"]) and "[UNGROUNDED] PHP 7.2" in s.report(tid),
           "flag mode keeps the finding but labels ungrounded quotes")
+    # re-recording the finding fills fields left empty (remediation) without clobbering set ones.
+    s.add_finding(a["lease"], "old php", "medium", "d", ["200"],
+                  impact="SHOULD NOT CLOBBER", remediation="suppress version banners")
     time.sleep(0.3)
     try:
         s.add_fact(a["lease"], "too late")
@@ -271,6 +275,15 @@ def store_unit_checks():
     check({"task", "counts", "coverage", "summary", "findings", "facts", "exploration_lineage"} <= rj.keys()
           and any(f["title"] == "old php" and f["evidence"] for f in rj["findings"]),
           "report_json: structured report carrying findings with their evidence quotes")
+    # pentest-report shape: impact / poc / remediation render in markdown and JSON; poc is fenced and
+    # NOT grounded (it holds commands); re-recording filled remediation but kept the first impact.
+    rep = s.report(tid)
+    fj = next(f for f in rj["findings"] if f["title"] == "old php")
+    check("**Impact**" in rep and "**PoC**" in rep and "curl -sI http://target/" in rep
+          and "**Remediation**" in rep and "suppress version banners" in rep
+          and fj["impact"] == "attacker learns exact versions" and fj["poc"] == "curl -sI http://target/"
+          and fj["remediation"] == "suppress version banners" and "SHOULD NOT CLOBBER" not in rep,
+          "findings carry impact/poc/remediation (rendered + JSON); re-recording fills empty fields without clobbering")
     fv = s.findings(tid)
     check(fv["count"] == len(fv["findings"]) and all("evidence" not in f for f in fv["findings"])
           and all({"title", "severity", "status", "grounded_count", "evidence_count", "grounding"} <= f.keys()
@@ -701,6 +714,8 @@ def main():
         check(st["tokens_used"] > 0, f"usage recorded ({st['tokens_used']} tokens)")
         rep = httpx.get(f"{GRAPHD}/api/tasks/{t}/report").text
         check("[MEDIUM] No limits" in rep and "resources: {}" in rep, "report has finding with verbatim evidence")
+        check("**PoC**" in rep and "kubectl -n demo get pod web-1" in rep and "**Remediation**" in rep
+              and "**Impact**" in rep, "report renders the finding's impact / PoC / remediation sections")
         check("evidence grounded" in rep and "1/1 grounded" in rep,
               "finding evidence grounded in fetchd output recorded under the lease (strict mode)")
         check(re.search(r"coverage: \d+/\d+", rep) is not None, "report has coverage ledger")
@@ -722,8 +737,10 @@ def main():
         fnd = next((f for f in rj["findings"] if "No limits" in f["title"]), None)
         check({"task", "counts", "coverage", "summary", "findings", "facts", "exploration_lineage"} <= rj.keys()
               and fnd is not None and fnd["severity"] == "medium"
-              and any("resources: {}" in e["quote"] for e in fnd["evidence"]),
-              "/report?format=json: full structure, findings WITH verbatim evidence quotes")
+              and any("resources: {}" in e["quote"] for e in fnd["evidence"])
+              and "runaway pod" in fnd["impact"] and "kubectl -n demo" in fnd["poc"]
+              and "resources.requests" in fnd["remediation"],
+              "/report?format=json: full structure, findings WITH verbatim evidence + impact/poc/remediation")
         raw = httpx.get(f"{GRAPHD}/api/tasks/{t}/report?format=json").content
         check(not any(b < 0x20 and b not in (9, 10, 13) for b in raw),
               "/report?format=json is terminal-safe (no raw control bytes in the response)")

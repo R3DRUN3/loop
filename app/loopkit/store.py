@@ -675,7 +675,12 @@ class Store:
         return {"fact_id": fid}
 
     def add_finding(self, lease: str, title: str, severity: str, description: str,
-                    evidence: list[str], asset_refs: list[str] | None = None) -> dict:
+                    evidence: list[str], asset_refs: list[str] | None = None,
+                    impact: str = "", poc: str = "", remediation: str = "") -> dict:
+        # impact / poc / remediation are optional free text (not grounded): a pentest-report shape.
+        # poc is where reproducible commands go -- they are inputs, not tool output, so they could
+        # never pass the evidence-grounding check and must not be put in `evidence`.
+        impact, poc, remediation = impact.strip(), poc.strip(), remediation.strip()
         severity = severity.strip().lower()
         if severity not in SEVERITIES:
             raise ValueError(f"severity must be one of {SEVERITIES}")
@@ -698,6 +703,9 @@ class Store:
                 body = json.loads(dup[0]["body"])
                 body["evidence"] = list(dict.fromkeys(body.get("evidence", []) + evidence))
                 body["grounded"] = [self._grounded(db, t["id"], e) for e in body["evidence"]]
+                for k, v in (("impact", impact), ("poc", poc), ("remediation", remediation)):
+                    if v and not body.get(k):  # enrich empty fields from a later re-finding; never clobber
+                        body[k] = v
                 db.execute("UPDATE nodes SET body=?, updated=? WHERE id=?", (json.dumps(body), _now(), dup[0]["id"]))
                 fid, merged = dup[0]["id"], True
             else:
@@ -705,7 +713,8 @@ class Store:
                 db.execute("INSERT INTO nodes(id,task_id,type,title,body,status,severity,created,updated) "
                            "VALUES(?,?,?,?,?,?,?,?,?)",
                            (fid, t["id"], "finding", title.strip(),
-                            json.dumps({"_t": title, "description": description, "evidence": evidence,
+                            json.dumps({"_t": title, "description": description, "impact": impact,
+                                        "poc": poc, "remediation": remediation, "evidence": evidence,
                                         "grounded": flags}),
                             "unverified", severity, _now(), _now()))
             db.execute("INSERT INTO edges VALUES(?,?,?) ON CONFLICT DO NOTHING", (it["id"], fid, "proves"))
@@ -846,8 +855,16 @@ class Store:
                 b = json.loads(f["body"])
                 ev, gr = b.get("evidence", []), b.get("grounded", [])
                 L += ["", f"### [{f['severity'].upper()}] {f['title']}  ({f['status']}, evidence {_grounding(gr)})",
-                      f"Assets: {', '.join(self._anchored(db, f['id'])) or '-'}", "", b.get("description", ""),
-                      "", f"Evidence ({sum(gr)}/{len(ev)} grounded in recorded tool output):"]
+                      f"Assets: {', '.join(self._anchored(db, f['id'])) or '-'}", ""]
+                if b.get("impact"):
+                    L += ["**Impact**", "", b["impact"], ""]
+                L += ["**Description**", "", b.get("description", ""), ""]
+                if b.get("poc"):
+                    # PoC is free text (reproduction steps/commands), fenced so commands stay verbatim.
+                    L += ["**PoC**", "", "```", b["poc"], "```", ""]
+                if b.get("remediation"):
+                    L += ["**Remediation**", "", b["remediation"], ""]
+                L += [f"**Evidence** ({sum(gr)}/{len(ev)} grounded in recorded tool output):"]
                 L += [f"> {'[UNGROUNDED] ' if gr and not gr[i] else ''}{e}" for i, e in enumerate(ev)]
             L += ["", "## Facts"]
             L += [f"- {r['title']}" for r in db.execute(
@@ -875,7 +892,8 @@ class Store:
                 findings.append({
                     "id": f["id"], "title": f["title"], "severity": f["severity"], "status": f["status"],
                     "grounding": _grounding(gr), "assets": self._anchored(db, f["id"]),
-                    "description": b.get("description", ""),
+                    "description": b.get("description", ""), "impact": b.get("impact", ""),
+                    "poc": b.get("poc", ""), "remediation": b.get("remediation", ""),
                     "evidence": [{"quote": e, "grounded": bool(gr[i]) if i < len(gr) else None}
                                  for i, e in enumerate(ev)],
                     "evidence_count": len(ev), "grounded_count": sum(1 for g in gr if g)})

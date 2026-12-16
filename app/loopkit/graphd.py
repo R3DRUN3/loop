@@ -135,10 +135,19 @@ def add_fact(lease: str, text: str, asset_keys: list[str] | None = None) -> dict
 
 @tool
 def add_finding(lease: str, title: str, severity: str, description: str,
-                evidence: list[str], asset_keys: list[str] | None = None) -> dict:
-    """Record an issue/result worth a human's attention. severity: info|low|medium|high|critical.
-    `evidence` MUST be 1+ short quotes copied verbatim from tool output that prove it."""
-    return STORE.add_finding(lease, title, severity, description, evidence, asset_keys)
+                evidence: list[str], asset_keys: list[str] | None = None,
+                impact: str = "", poc: str = "", remediation: str = "") -> dict:
+    """Record an issue/result worth a human's attention, in a pentest-report shape. severity:
+    info|low|medium|high|critical.
+    `evidence` MUST be 1+ short quotes copied verbatim from tool OUTPUT that prove it (grounded).
+    `impact`: who/what is affected and why it matters (free text).
+    `poc`: reproducible steps/commands a human can re-run to confirm it (free text, NOT grounded --
+    this is where your curl/nmap/etc. commands go; do NOT put commands in `evidence`, they are
+    inputs and would be rejected as ungrounded).
+    `remediation`: how to fix it (free text).
+    Re-recording the same finding later fills any of these left empty the first time."""
+    return STORE.add_finding(lease, title, severity, description, evidence, asset_keys,
+                             impact, poc, remediation)
 
 
 @tool

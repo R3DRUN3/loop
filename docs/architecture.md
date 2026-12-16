@@ -111,7 +111,10 @@ Three invariants are enforced in graphd, not in prompts:
    don't, this is what the engine debounces on, and why the planner can't wake itself in a loop.
 3. **Dedup + evidence.** Duplicate intents (normalized title) are rejected; `add_finding` refuses a
    finding with no verbatim evidence and checks each quote against recorded tool output
-   (`EVIDENCE_MODE=strict` rejects ungrounded quotes).
+   (`EVIDENCE_MODE=strict` rejects ungrounded quotes). A finding also carries optional free-text
+   `impact`, `poc` (reproducible commands — these are inputs, so they live here, never in the
+   grounded `evidence`) and `remediation`, so the report reads like a pentest report; re-recording
+   the same finding fills fields left empty without clobbering set ones.
 
 ## Engine configuration (env on `loop-engine`)
 

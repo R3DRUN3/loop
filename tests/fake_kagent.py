@@ -107,6 +107,9 @@ def worker(lease: str) -> int:
         mcp("add_finding", {"lease": lease, "title": "No limits", "severity": "medium",
                             "description": "pod runs unbounded",
                             "evidence": ["- name: web\n      resources: {}"],  # whitespace-insensitive
+                            "impact": "a runaway pod can starve the node",
+                            "poc": "kubectl -n demo get pod web-1 -o yaml | grep -A2 resources",
+                            "remediation": "set resources.requests/limits on the container",
                             "asset_keys": ["pod:demo/web-1"]})
     else:
         mcp("add_asset", {"lease": lease, "kind": "pod", "key": "demo/api-1"})
