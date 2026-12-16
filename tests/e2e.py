@@ -59,17 +59,23 @@ def check(cond, msg):
         raise SystemExit(1)
 
 
-def render_agents(web_search: str) -> list[dict]:
-    """deploy/30-agents.yaml as scripts/30-deploy.sh renders it for WEB_SEARCH=off|tavily: the
-    ${WEB_SEARCH_*} values come from the script itself, so the test checks what really ships."""
+def render_agents(web_search: str, sysreptor: str = "off") -> list[dict]:
+    """deploy/30-agents.yaml as scripts/30-deploy.sh renders it for WEB_SEARCH=off|tavily and
+    SYSREPTOR=off|cloud: the ${WEB_SEARCH_*}/${SYSREPTOR_*} values come from the script itself, so the
+    test checks what really ships."""
     script = ROOT / "scripts/30-deploy.sh"
     out = subprocess.run(
         ["bash", "-c", 'set -eu; eval "$(sed -n \'/^WEB_SEARCH="/,/^esac/p\' "$1")"; '
-         'printf "%s\\0%s\\0%s" "$WEB_SEARCH_TOOL" "$WEB_SEARCH_PLANNER_HINT" "$WEB_SEARCH_WORKER_HINT"', "_", str(script)],
-        env={**os.environ, "WEB_SEARCH": web_search, "TAVILY_API_KEY": "test"},
+         'eval "$(sed -n \'/^SYSREPTOR="/,/^esac/p\' "$1")"; '
+         'printf "%s\\0%s\\0%s\\0%s\\0%s\\0%s" "$WEB_SEARCH_TOOL" "$WEB_SEARCH_PLANNER_HINT" '
+         '"$WEB_SEARCH_WORKER_HINT" "$SYSREPTOR_TOOL" "$SYSREPTOR_PLANNER_HINT" "$SYSREPTOR_WORKER_HINT"',
+         "_", str(script)],
+        env={**os.environ, "WEB_SEARCH": web_search, "TAVILY_API_KEY": "test", "SYSREPTOR": sysreptor,
+             "SYSREPTOR_URL": "https://sysreptor.example.com", "SYSREPTOR_API_TOKEN": "test"},
         capture_output=True, text=True, check=True).stdout.split("\0")
     text = (ROOT / "deploy/30-agents.yaml").read_text()
-    for name, val in zip(("WEB_SEARCH_TOOL", "WEB_SEARCH_PLANNER_HINT", "WEB_SEARCH_WORKER_HINT"), out):
+    for name, val in zip(("WEB_SEARCH_TOOL", "WEB_SEARCH_PLANNER_HINT", "WEB_SEARCH_WORKER_HINT",
+                          "SYSREPTOR_TOOL", "SYSREPTOR_PLANNER_HINT", "SYSREPTOR_WORKER_HINT"), out):
         text = text.replace("${" + name + "}", val)
     return [d for d in yaml.safe_load_all(text) if d]
 
@@ -79,13 +85,14 @@ def contract_check():
     sys.path.insert(0, str(ROOT / "app"))
     import asyncio
 
-    from loopkit import fetchd, graphd, reconsd, scand, searchd
+    from loopkit import fetchd, graphd, reconsd, scand, searchd, sysreptord
     served = {"graphd": {t.name for t in asyncio.run(graphd.mcp.list_tools())},
               "fetchd": {t.name for t in asyncio.run(fetchd.mcp.list_tools())},
               "scand": {t.name for t in asyncio.run(scand.mcp.list_tools())},
               "reconsd": {t.name for t in asyncio.run(reconsd.mcp.list_tools())},
-              "searchd": {t.name for t in asyncio.run(searchd.mcp.list_tools())}}
-    off, on = render_agents("off"), render_agents("tavily")
+              "searchd": {t.name for t in asyncio.run(searchd.mcp.list_tools())},
+              "sysreptord": {t.name for t in asyncio.run(sysreptord.mcp.list_tools())}}
+    off, on = render_agents("off", "off"), render_agents("tavily", "cloud")
 
     def worker_of(ds):
         return next(d for d in ds if d["kind"] == "AgentTemplate" and d["metadata"]["name"] == "loop-worker")
@@ -97,6 +104,11 @@ def contract_check():
           and "searchd" in servers_of(worker_of(on)) and "web_search" in worker_of(on)["spec"]["systemPrompt"]
           and "web_search" in planner_on["spec"]["systemPrompt"] and "searchd" not in servers_of(planner_on),
           "web search is opt-in: WEB_SEARCH=off binds/mentions nothing; tavily binds web_search to the worker only")
+    on_sr = render_agents("off", "cloud")
+    check("sysreptord" not in servers_of(worker_of(off)) and "publish_report" not in str(off)
+          and "sysreptord" in servers_of(worker_of(on_sr)) and "sysreptord" not in servers_of(planner_on)
+          and "publish_report" in worker_of(on_sr)["spec"]["systemPrompt"],
+          "report publishing is opt-in: SYSREPTOR=off binds/mentions nothing; cloud binds publish_report to the worker only (planner never binds it)")
     docs = on  # the superset: every bound tool must exist
     ok = True
     for d in docs:
@@ -115,13 +127,13 @@ def contract_check():
     ok &= not (tpl["loop-planner"] & tpl["loop-worker"])
     check(ok, "tool-binding contract: templates only bind tools graphd serves; planner/worker sets disjoint")
     unleased = [f"{srv}.{t.name}" for srv, mod in (("fetchd", fetchd), ("scand", scand), ("reconsd", reconsd),
-                                                  ("searchd", searchd))
+                                                  ("searchd", searchd), ("sysreptord", sysreptord))
                 for t in asyncio.run(mod.mcp.list_tools()) if "lease" not in t.input_schema.get("required", [])]
-    check(not unleased, f"every fetchd/scand/reconsd/searchd tool requires a lease ({unleased or 'ok'})")
+    check(not unleased, f"every fetchd/scand/reconsd/searchd/sysreptord tool requires a lease ({unleased or 'ok'})")
     # loop is an external scanner: the worker binds only graphd and lease-gated tool servers (no
     # kagent-tool-server / k8s tools that would read the cluster loop itself runs in)
     servers = servers_of(worker_of(on))
-    check(servers <= {"graphd", "fetchd", "scand", "reconsd", "searchd"},
+    check(servers <= {"graphd", "fetchd", "scand", "reconsd", "searchd", "sysreptord"},
           f"worker binds only graphd + lease-gated tool servers ({sorted(servers)})")
 
 
@@ -456,6 +468,103 @@ def searchd_checks():
         st.close()
 
 
+def sysreptord_checks():
+    """sysreptord against a mocked SysReptor: Bearer auth, note endpoint (project vs personal), the
+    exact create body, title default/normalization, text cap, error mapping and config guards; plus
+    graphd's report_for_lease (a worker can publish only its OWN task's report, and never on a dead
+    lease). No ffuf/network: the SysReptor call is a MockTransport and the report comes from a Store."""
+    import httpx as _httpx
+
+    from loopkit import sysreptord
+    seen: list = []
+
+    def sysrep(req: _httpx.Request) -> _httpx.Response:
+        body = json.loads(req.content)
+        seen.append((req.url.path, req.headers.get("authorization"), body))
+        if "/pentestprojects/err403/" in req.url.path:
+            return _httpx.Response(403, json={"detail": "forbidden"})
+        if "/pentestprojects/err404/" in req.url.path:
+            return _httpx.Response(404, json={"detail": "not found"})
+        return _httpx.Response(201, json={"id": "note-123", "title": body["title"]})
+
+    sysreptord._transport = _httpx.MockTransport(sysrep)
+    env = {k: os.environ.get(k) for k in ("SYSREPTOR_URL", "SYSREPTOR_API_TOKEN", "SYSREPTOR_PROJECT_ID")}
+    os.environ.update(SYSREPTOR_URL="https://sysreptor.example.com", SYSREPTOR_API_TOKEN="sysrep-tok")
+    os.environ.pop("SYSREPTOR_PROJECT_ID", None)
+    try:
+        r = sysreptord.publish("l", "# Report\n\nbody", "pentest juice shop", "task-1", project_id="proj-abc")
+        path, auth, body = seen[-1]
+        check(path.endswith("/api/v1/pentestprojects/proj-abc/notes/") and auth == "Bearer sysrep-tok"
+              and body == {"order": None, "parent": None, "checked": None,
+                           "title": "loop: pentest juice shop", "text": "# Report\n\nbody"}
+              and r["published"] and r["note_id"] == "note-123" and "project proj-abc" in r["target"],
+              "sysreptord: project-note endpoint, Bearer auth, exact create body, default title from goal")
+        r = sysreptord.publish("l", "x", "g", "task-2", title="  my   title ", personal=True)
+        path, _, body = seen[-1]
+        check(path.endswith("/api/v1/pentestusers/self/notes/") and body["title"] == "my title"
+              and r["target"] == "personal notes",
+              "sysreptord: personal-note endpoint and normalized custom title")
+        os.environ["SYSREPTOR_PROJECT_ID"] = "env-proj"
+        sysreptord.publish("l", "x", "g", "t")
+        check(seen[-1][0].endswith("/pentestprojects/env-proj/notes/"),
+              "sysreptord: SYSREPTOR_PROJECT_ID is the default note target")
+        os.environ.pop("SYSREPTOR_PROJECT_ID", None)
+        sysreptord.publish("l", "A" * (sysreptord.MAX_CHARS + 1000), "g", "t", personal=True)
+        txt = seen[-1][2]["text"]
+        check(len(txt) <= sysreptord.MAX_CHARS + 60 and "truncated" in txt,
+              "sysreptord: an oversized report is truncated before publishing")
+        errs = {}
+        for pid in ("err403", "err404"):
+            try:
+                sysreptord.publish("l", "x", "g", "t", project_id=pid)
+            except ValueError as e:
+                errs[pid] = str(e)
+        check("lacks permission" in errs.get("err403", "") and "project was not found" in errs.get("err404", ""),
+              "sysreptord: SysReptor 403/404 become clear messages")
+        bad = []
+        try:
+            sysreptord.publish("l", "x", "g", "t", project_id="../evil"); bad.append("pid")
+        except ValueError:
+            pass
+        try:
+            sysreptord.publish("l", "   ", "g", "t", personal=True); bad.append("empty")
+        except ValueError:
+            pass
+        os.environ["SYSREPTOR_API_TOKEN"] = ""
+        try:
+            sysreptord.publish("l", "x", "g", "t", personal=True); bad.append("unconfigured")
+        except ValueError as e:
+            if "not configured" not in str(e):
+                bad.append("unconfigured-msg")
+        check(not bad, f"sysreptord refuses a path-unsafe project_id, an empty report, and an unconfigured deploy ({bad or 'ok'})")
+    finally:
+        sysreptord._transport = None
+        for k, v in env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+    # graphd side: report_for_lease resolves a LIVE lease to ITS task's report, and refuses a forged one.
+    from loopkit.store import Store
+    st = Store(DB, evidence_mode="strict")
+    try:
+        tid = st.create_task("publish me", seed=False)["task_id"]
+        st.add_intent(tid, "do the thing", "x")
+        lease = st.claim_next(tid)["lease"]
+        rep = st.report_for_lease(lease)
+        forged = False
+        try:
+            st.report_for_lease("forged-lease")
+            forged = True
+        except PermissionError:
+            pass
+        check(rep["task_id"] == tid and rep["goal"] == "publish me" and "# Report: publish me" in rep["report"]
+              and not forged,
+              "graphd: report_for_lease returns the lease's own task report and refuses a forged lease")
+    finally:
+        st.close()
+
+
 def concurrency_checks():
     """Two Store instances on one database = two graphd replicas. Racing writers must not hand out
     the same intent twice, create a duplicate intent, or duplicate a finding."""
@@ -545,6 +654,8 @@ def main():
     reset_db()
     reconsd_ffuf_checks()
     searchd_checks()
+    reset_db()
+    sysreptord_checks()
     reset_db()
     concurrency_checks()
     reset_db()

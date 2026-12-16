@@ -327,6 +327,16 @@ async def lease_output(req: Request):
     return _j(STORE.record_output(str(b.get("lease", "")), str(b.get("tool", "?")), b.get("result")))
 
 
+@mcp.custom_route("/api/leases/report", methods=["POST"])
+@_guard
+async def lease_report(req: Request):
+    # sysreptord fetches the task's consolidated report via the worker's lease (TOOL_TOKEN only,
+    # no control-API creds). A dead/forged lease raises PermissionError -> 403 (see _guard).
+    if not _tool_auth(req):
+        return _j({"error": "bad tool token"}, 401)
+    return _j(STORE.report_for_lease(str((await _body(req)).get("lease", ""))))
+
+
 def build_app():
     # Disable DNS-rebinding protection: in-cluster callers use Host: graphd.<ns>.svc.cluster.local,
     # which the SDK's localhost-only default would reject. The Service is ClusterIP-only.

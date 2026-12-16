@@ -175,6 +175,42 @@ Rules enforced in code, not prompts:
 Tavily errors (bad key, rate limit, credits exhausted) reach the worker as a clear "continue without
 web search" message, so a dead key degrades the run instead of failing it.
 
+## sysreptord: publish the report to SysReptor (optional)
+
+`app/loopkit/sysreptord.py`, `deploy/31-sysreptord.yaml`. **Off by default.** Turn it on with
+`SYSREPTOR=cloud`, `SYSREPTOR_URL` (e.g. `https://demo.sysre.pt`) and a
+[SysReptor](https://docs.sysreptor.com) API token in `SYSREPTOR_API_TOKEN` (create one at
+`<url>/users/self/apitokens/`), then run `scripts/30-deploy.sh`. The script stores the token in the
+`loop-sysreptor` Secret, deploys sysreptord and binds one tool, `publish_report`, to the **worker**.
+With `SYSREPTOR=off` it removes all of it, and neither agent's prompt mentions publishing.
+
+This is **delivery, not research**: `publish_report` pushes the task's consolidated report (findings
+with evidence, facts, coverage, exploration lineage) into SysReptor as a **Markdown note**, so the
+findings land in the human's reporting tool. The planner is told it may dispatch one final reporting
+intent (after the goal is proven/exhausted) telling a worker to call it; it is never a substitute for
+`judge_goal`.
+
+How it works and what's enforced in code:
+
+- **Gets the report by lease — no control-API creds in the pod.** `publish_report` is lease-gated
+  like every tool. It fetches the report from graphd via `POST /api/leases/report` using the worker's
+  lease and the shared `TOOL_TOKEN`; graphd resolves the lease to its task, so a worker can publish
+  **only its own task's report** (a forged/dead lease is refused). The publish is recorded under the
+  lease for audit but is a `NON_EVIDENCE_TOOL`, so a note URL never grounds a finding.
+- **Where the note lands.** A project note at
+  `POST <url>/api/v1/pentestprojects/{project_id}/notes/` when `SYSREPTOR_PROJECT_ID` is set (or a
+  `project_id` arg is passed); otherwise a personal note at
+  `POST <url>/api/v1/pentestusers/self/notes/`. Auth is `Authorization: Bearer <token>`. The create
+  body is `{"order": null, "parent": null, "checked": null, "title": ..., "text": <markdown>}`.
+- **Engagement data leaves the cluster — on purpose.** Unlike `web_search`, the report names the
+  target and quotes evidence, and it goes to the SysReptor instance you configured (fixed,
+  operator-set destination — nothing agent-controlled, so no target to netguard). Large reports are
+  truncated at `SYSREPTOR_MAX_CHARS` (default 500000). Don't enable it where engagement rules forbid
+  sending findings to that instance.
+- **Same wall as the other tools.** sysreptord is a `loop-role: tool` pod (public egress only), with
+  `TOOL_REPLICAS` replicas. SysReptor errors (bad token → 401, no project access → 403, unknown
+  project → 404) reach the worker as a clear message.
+
 ## Cluster DNS quirk (k3d-on-Tailscale)
 
 On k3d over Tailscale, pods can't reach the CoreDNS ClusterIP over UDP/53. `scripts/30-deploy.sh`

@@ -1,0 +1,63 @@
+# sysreptord: publish a task's report to SysReptor as a note. OPTIONAL: scripts/30-deploy.sh applies
+# this file only with SYSREPTOR=cloud (and removes it otherwise); the worker is bound to
+# publish_report only then. Delivery, not research: it fetches the task's own report from graphd (via
+# the worker's lease + TOOL_TOKEN) and POSTs it to the operator-configured SysReptor instance.
+# A normal pod under 28-tool-egress (loop-role: tool): public egress only. See app/loopkit/sysreptord.py.
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: sysreptord, namespace: kagent}
+spec:
+  replicas: ${TOOL_REPLICAS}   # stateless (lease-checked against graphd): any replica serves any call
+  strategy: {type: RollingUpdate, rollingUpdate: {maxUnavailable: 0, maxSurge: 1}}
+  selector: {matchLabels: {app: sysreptord}}
+  template:
+    metadata: {labels: {app: sysreptord, loop-role: tool}}   # loop-role: tool -> 28-tool-egress.yaml
+    spec:
+      # A stopping pod finishes its in-flight publish first. Above the 60s kagent MCP timeout below.
+      terminationGracePeriodSeconds: 90
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector: {matchLabels: {app: sysreptord}}
+                topologyKey: kubernetes.io/hostname
+      serviceAccountName: ${SERVICE_ACCOUNT}
+      containers:
+        - name: sysreptord
+          image: ${LOOPKIT_IMAGE}
+          imagePullPolicy: ${IMAGE_PULL_POLICY}
+          command: ["python", "-m", "loopkit.sysreptord"]
+          env:
+            - {name: PORT, value: "8080"}
+            - {name: SYSREPTOR_URL, value: "${SYSREPTOR_URL}"}               # e.g. https://demo.sysre.pt
+            - {name: SYSREPTOR_PROJECT_ID, value: "${SYSREPTOR_PROJECT_ID}"} # default project ('' = personal notes)
+            - name: SYSREPTOR_API_TOKEN   # scripts/30-deploy.sh creates it from $SYSREPTOR_API_TOKEN
+              valueFrom: {secretKeyRef: {name: loop-sysreptor, key: api-token}}
+            - name: TOOL_TOKEN            # tool-server API secret (scripts/30-deploy.sh creates it)
+              valueFrom: {secretKeyRef: {name: loop-tool-token, key: token}}
+          ports: [{containerPort: 8080}]
+          readinessProbe: {httpGet: {path: /healthz, port: 8080}}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: {name: sysreptord, namespace: kagent}
+spec:
+  maxUnavailable: 1
+  selector: {matchLabels: {app: sysreptord}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: sysreptord, namespace: kagent}
+spec:
+  selector: {app: sysreptord}
+  ports: [{port: 8080, targetPort: 8080}]
+---
+apiVersion: api.kagent.dev/v1alpha3
+kind: RemoteMCPServer
+metadata: {name: sysreptord, namespace: kagent}
+spec:
+  description: Publish a task's report to SysReptor as a note, on behalf of a sandboxed worker
+  protocol: STREAMABLE_HTTP
+  url: http://sysreptord.kagent.svc.cluster.local:8080/mcp
+  timeout: 60s   # a publish takes seconds; SYSREPTOR_TIMEOUT_S (30) bounds the SysReptor call itself

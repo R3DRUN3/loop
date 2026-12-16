@@ -214,7 +214,7 @@ SEED_INTENT_INSTRUCTIONS = (
     "of assets and facts.")
 # Recorded (audit trail, per-intent tool budget) but never evidence: a web page or advisory saying a
 # version is vulnerable proves nothing about the target. Findings must quote the target's own output.
-NON_EVIDENCE_TOOLS = ("web_search",)
+NON_EVIDENCE_TOOLS = ("web_search", "publish_report")
 MIN_QUOTE_CHARS = 8          # shorter quotes prove nothing (e.g. "200", "open")
 OUTPUT_MAX_CHARS = 2_000_000  # per recorded tool output
 _ELLIPSIS = re.compile(r"\s*(?:\.\.\.|\u2026)\s*")
@@ -599,6 +599,16 @@ class Store:
             return {"valid": True, "task_id": t["id"], "intent_id": it["id"],
                     "lease_expires": it["lease_expires"],
                     "targets": json.loads(t["targets"] or "[]")}  # scope travels with the lease check
+
+    def report_for_lease(self, lease: str) -> dict:
+        """For sysreptord: the consolidated report of the task whose RUNNING intent holds `lease`.
+        Resolving lease->task (raises on a dead/forged lease) means a worker can publish only its
+        OWN task's report, authenticated by the same lease every tool server already holds -- no
+        separate control-API credentials in the tool pod."""
+        with self.conn() as db:
+            _, t = self._lease(db, lease)
+            tid, goal, status = t["id"], t["goal"], t["status"]
+        return {"task_id": tid, "goal": goal, "status": status, "report": self.report(tid)}
 
     def record_output(self, lease: str, tool: str, result: Any) -> dict:
         """Called by tool servers (not agents) after a tool ran under `lease`."""

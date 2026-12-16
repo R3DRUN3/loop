@@ -50,6 +50,26 @@ case "$WEB_SEARCH" in
     export WEB_SEARCH_WORKER_HINT="- Research: web_search finds known CVEs, advisories, default credentials and docs for a product/version you found, BEFORE you test it. Query products, versions and CVE ids only, NEVER target hostnames, IPs, URLs or credentials (queries go to a third party). Results are leads, NOT evidence: confirm on the target with fetch/scan/recon tools and quote THAT output. Each search counts toward your tool budget; search only when it changes what you test." ;;
   *) echo "unknown WEB_SEARCH: $WEB_SEARCH (off|tavily)" >&2; exit 2 ;;
 esac
+
+# --- report publishing (optional) ------------------------------------------------------------
+#   off (default)  not deployed; the agents are not told about it.
+#   cloud          deploys sysreptord (31-sysreptord) and binds publish_report to the worker. Needs
+#                  SYSREPTOR_URL and SYSREPTOR_API_TOKEN (export them, or set in .env; the token is
+#                  stored in the loop-sysreptor Secret). SYSREPTOR_PROJECT_ID is optional (the default
+#                  target project; without it notes go to the API user's personal notes).
+# Publishing sends the report (target + evidence) OUT to your SysReptor instance -- that is the point.
+SYSREPTOR="${SYSREPTOR:-off}"
+export SYSREPTOR_URL="${SYSREPTOR_URL:-}" SYSREPTOR_PROJECT_ID="${SYSREPTOR_PROJECT_ID:-}"
+case "$SYSREPTOR" in
+  off) export SYSREPTOR_TOOL="" SYSREPTOR_PLANNER_HINT="" SYSREPTOR_WORKER_HINT="" ;;
+  cloud)
+    : "${SYSREPTOR_URL:?SYSREPTOR=cloud needs SYSREPTOR_URL (e.g. https://demo.sysre.pt)}"
+    : "${SYSREPTOR_API_TOKEN:?SYSREPTOR=cloud needs SYSREPTOR_API_TOKEN (export it, or set it in .env)}"
+    export SYSREPTOR_TOOL="- mcp: {server: {kind: RemoteMCPServer, name: sysreptord}, tools: [publish_report]}"
+    export SYSREPTOR_PLANNER_HINT="When the goal is proven or exhausted, you may dispatch ONE final reporting intent telling a worker to publish the consolidated report to SysReptor with publish_report. Dispatch it last, only once, and never instead of judge_goal."
+    export SYSREPTOR_WORKER_HINT="- Reporting: if your intent is to deliver/publish the report, call publish_report once. It publishes THIS task's consolidated report (findings, evidence, facts) to SysReptor as a note; you do not pass the note text. It goes to the configured SysReptor PROJECT by default: do NOT set personal unless the goal explicitly tells you to use personal notes. This sends engagement data to the operator's SysReptor instance on purpose (unlike web_search). Do not call it for ordinary testing intents." ;;
+  *) echo "unknown SYSREPTOR: $SYSREPTOR (off|cloud)" >&2; exit 2 ;;
+esac
 # graphd storage:
 #   sqlite    one graphd replica, SQLite on a ReadWriteOnce PVC (19-graphd-pvc). Simplest; one writer.
 #   postgres  bundled Postgres (15-postgres) + GRAPHD_REPLICAS graphd replicas (default 2), rolling
@@ -154,10 +174,22 @@ else
     --ignore-not-found
 fi
 
+# Report publishing: the SysReptor token Secret (re-applied, so rotating SYSREPTOR_API_TOKEN takes
+# effect on redeploy), or remove everything sysreptord when it is off.
+if [ "$SYSREPTOR" = cloud ]; then
+  kubectl -n kagent create secret generic loop-sysreptor --from-literal=api-token="$SYSREPTOR_API_TOKEN" \
+    --dry-run=client -o yaml | kubectl apply -f -
+  REPORT_MANIFESTS="31-sysreptord"
+else
+  REPORT_MANIFESTS=""
+  kubectl -n kagent delete deploy/sysreptord svc/sysreptord pdb/sysreptord remotemcpserver/sysreptord secret/loop-sysreptor \
+    --ignore-not-found
+fi
+
 # Parameterized manifests (image / pull policy / service account / storage) -> envsubst -> apply.
 # 28-tool-egress: the NetworkPolicy that keeps the tool pods off private ranges.
-for f in $DB_MANIFESTS 20-graphd 25-fetchd 26-scand 27-reconsd $SEARCH_MANIFESTS 28-tool-egress 40-engine; do
-  envsubst '${LOOPKIT_IMAGE} ${SCAND_IMAGE} ${RECON_IMAGE} ${IMAGE_PULL_POLICY} ${SERVICE_ACCOUNT} ${SCAND_SERVICE_ACCOUNT} ${RECON_SERVICE_ACCOUNT} ${TASK_BUDGET_TOKENS} ${DEBOUNCE_S} ${MAX_TOOL_CALLS_PER_INTENT} ${FETCHD_DEFAULT_MAX_BYTES} ${FETCHD_HARD_MAX_BYTES} ${GRAPHD_REPLICAS} ${GRAPHD_STRATEGY} ${GRAPHD_DATA_VOLUME} ${POSTGRES_IMAGE} ${POSTGRES_STORAGE} ${TOOL_REPLICAS} ${SEARCHD_MAX_RESULTS} ${SEARCHD_MAX_CHARS}' \
+for f in $DB_MANIFESTS 20-graphd 25-fetchd 26-scand 27-reconsd $SEARCH_MANIFESTS $REPORT_MANIFESTS 28-tool-egress 40-engine; do
+  envsubst '${LOOPKIT_IMAGE} ${SCAND_IMAGE} ${RECON_IMAGE} ${IMAGE_PULL_POLICY} ${SERVICE_ACCOUNT} ${SCAND_SERVICE_ACCOUNT} ${RECON_SERVICE_ACCOUNT} ${TASK_BUDGET_TOKENS} ${DEBOUNCE_S} ${MAX_TOOL_CALLS_PER_INTENT} ${FETCHD_DEFAULT_MAX_BYTES} ${FETCHD_HARD_MAX_BYTES} ${GRAPHD_REPLICAS} ${GRAPHD_STRATEGY} ${GRAPHD_DATA_VOLUME} ${POSTGRES_IMAGE} ${POSTGRES_STORAGE} ${TOOL_REPLICAS} ${SEARCHD_MAX_RESULTS} ${SEARCHD_MAX_CHARS} ${SYSREPTOR_URL} ${SYSREPTOR_PROJECT_ID}' \
     < "deploy/$f.yaml" | kubectl apply -f -
 done
 # graphd blocks on the database at startup: let the bundled Postgres come up first.
@@ -177,6 +209,10 @@ if [ "$WEB_SEARCH" = tavily ]; then
   kubectl -n kagent rollout restart deploy/searchd
   kubectl -n kagent rollout status deploy/searchd   --timeout=120s
 fi
+if [ "$SYSREPTOR" = cloud ]; then
+  kubectl -n kagent rollout restart deploy/sysreptord
+  kubectl -n kagent rollout status deploy/sysreptord --timeout=120s
+fi
 
 # Worker-only egress (DNS + HTTP/HTTPS), generated from $EGRESS_ORIGINS (deny-by-default: empty = none).
 if [ -n "${EGRESS_ORIGINS:-}" ]; then
@@ -190,21 +226,22 @@ else
   kubectl -n kagent delete egresspolicy loop-egress --ignore-not-found
 fi
 
-envsubst '${WEB_SEARCH_TOOL} ${WEB_SEARCH_PLANNER_HINT} ${WEB_SEARCH_WORKER_HINT}' < deploy/30-agents.yaml | kubectl apply -f -
+envsubst '${WEB_SEARCH_TOOL} ${WEB_SEARCH_PLANNER_HINT} ${WEB_SEARCH_WORKER_HINT} ${SYSREPTOR_TOOL} ${SYSREPTOR_PLANNER_HINT} ${SYSREPTOR_WORKER_HINT}' < deploy/30-agents.yaml | kubectl apply -f -
 # loop ships no demo target: it only assesses external, authorized services. Remove the old
 # in-cluster Kubernetes-hygiene demo namespace left by earlier versions.
 kubectl delete namespace loopkit-demo --ignore-not-found --wait=false
 
 # k3d-on-Tailscale only: fetchd/scand can't use the CoreDNS ClusterIP over UDP; use public resolvers.
 if [ "$FLAVOR" = k3d ]; then
-  for d in fetchd scand reconsd $SEARCH_MANIFESTS; do
-    d="${d#29-}"   # 29-searchd -> searchd
+  for d in fetchd scand reconsd $SEARCH_MANIFESTS $REPORT_MANIFESTS; do
+    d="${d#29-}"; d="${d#31-}"   # 29-searchd -> searchd, 31-sysreptord -> sysreptord
     kubectl -n kagent patch deploy "$d" --type merge --patch-file deploy/flavors/k3d-dns-patch.yaml
   done
   kubectl -n kagent rollout status deploy/fetchd   --timeout=120s
   kubectl -n kagent rollout status deploy/scand    --timeout=120s
   kubectl -n kagent rollout status deploy/reconsd  --timeout=180s
   if [ "$WEB_SEARCH" = tavily ]; then kubectl -n kagent rollout status deploy/searchd --timeout=120s; fi
+  if [ "$SYSREPTOR" = cloud ]; then kubectl -n kagent rollout status deploy/sysreptord --timeout=120s; fi
 fi
 
 kubectl -n kagent get agents,agenttemplates,egresspolicies
