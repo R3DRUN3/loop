@@ -61,13 +61,14 @@ import json,sys
 d=json.load(sys.stdin)
 for f in d["findings"]:
     assets=", ".join(f["assets"]) or "-"
-    print("{:8} | {:10} | {}/{} grounded | {}  ({})".format(
+    print("{:8} | {:12} | {}/{} grounded | {}  ({})".format(
         f["severity"].upper(), f["status"], f["grounded_count"],
         f["evidence_count"], f["title"], assets))
 order={s:i for i,s in enumerate(["critical","high","medium","low","info"])}
 bs=sorted(d.get("by_severity",{}).items(), key=lambda kv: order.get(kv[0],99))
 parts=", ".join("{} {}".format(v,k) for k,v in bs) or "none"
-print("- {} finding(s): {}".format(d["count"], parts))
+st=", ".join("{} {}".format(v,k) for k,v in sorted(d.get("by_status",{}).items())) or "none"
+print("- {} finding(s): {} | {}".format(d["count"], parts, st))
 '
 curl -s "${AUTH[@]}" "$BASE/report" -o "$REPORT"
 echo

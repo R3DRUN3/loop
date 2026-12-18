@@ -57,12 +57,13 @@ try: seen=set(open(seen_path).read().split())
 except FileNotFoundError: seen=set()
 d=json.load(sys.stdin)
 for f in d["findings"]:
-    if f["id"] in seen: continue
+    key=f["id"]+":"+f["status"]  # print again when the verifier rules
+    if key in seen: continue
     assets=", ".join(f["assets"]) or "-"
-    print("[{}] {:8} | {:10} | {}/{} grounded | {}  ({})".format(
+    print("[{}] {:8} | {:12} | {}/{} grounded | {}  ({})".format(
         time.strftime("%H:%M:%S"), f["severity"].upper(), f["status"],
         f["grounded_count"], f["evidence_count"], f["title"], assets))
-    seen.add(f["id"])
+    seen.add(key)
 open(seen_path,"w").write("\n".join(sorted(seen)))
 ' "$1"
 }
@@ -73,7 +74,8 @@ d=json.load(sys.stdin)
 order={s:i for i,s in enumerate(["critical","high","medium","low","info"])}
 bs=sorted(d.get("by_severity",{}).items(), key=lambda kv: order.get(kv[0],99))
 parts=", ".join("{} {}".format(v,k) for k,v in bs) or "none"
-print("- {} finding(s): {}".format(d["count"], parts))
+st=", ".join("{} {}".format(v,k) for k,v in sorted(d.get("by_status",{}).items())) or "none"
+print("- {} finding(s): {} | {}".format(d["count"], parts, st))
 '
 }
 

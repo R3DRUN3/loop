@@ -22,7 +22,7 @@ Paste this to get a top-to-bottom picture in one go: nodes, substrate, loop pods
 kubectl get nodes -o wide
 kubectl get pods -n ate-system          # Agent Substrate (gVisor): all should be Running/Completed
 kubectl -n kagent get pods              # graphd, fetchd, scand, reconsd, loop-engine, kagent-*
-kubectl -n kagent get agents.api.kagent.dev            # loop-planner / loop-worker should be READY=True
+kubectl -n kagent get agents.api.kagent.dev            # loop-planner / loop-worker / loop-verifier should be READY=True
 kubectl -n kagent get remotemcpservers.api.kagent.dev  # every tool server ACCEPTED=True
 kubectl -n kagent get modelconfig                       # foundry-deepseek present
 ```
@@ -208,6 +208,8 @@ with `kubectl -n kagent set env deploy/<graphd|fetchd|loop-engine> VAR=value`.
 | Env | Pod | Meaning | Default |
 |-----|-----|---------|---------|
 | `MAX_TOOL_CALLS_PER_INTENT` | graphd | cap on expensive (fetch/scan/recon) calls per intent before the worker wraps up; `0` = unlimited. Soft cap (may overshoot 1–2 under concurrency). | `12` |
+| `VERIFY_FINDINGS` | graphd | `on`/`off`: re-test every finding above `info` with `loop-verifier` (about one extra agent run per finding) | `on` |
+| `VERIFY_MAX_TOOL_CALLS` | graphd | the same cap for a verifier run; `0` = unlimited | `6` |
 | `FETCHD_DEFAULT_MAX_BYTES` | fetchd | per-call body cap when the worker passes no `max_bytes` | `65536` (64 KB) |
 | `FETCHD_HARD_MAX_BYTES` | fetchd | absolute body ceiling, applied even when the worker raises `max_bytes` | `524288` (512 KB) |
 | `DEBOUNCE_S` | loop-engine | higher coalesces worker writes into fewer planner wakes (each wake re-reads the whole graph) | `20` |

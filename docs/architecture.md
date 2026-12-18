@@ -12,6 +12,7 @@ flows through one shared graph. An event-driven engine ties them together and kn
 | `loop-engine` | Deployment | Orchestrator: wakes the planner, claims intents to workers, tracks budget, decides termination. |
 | `loop-planner` | kagent `AgentTemplate` + `Agent` | Reads the graph, dispatches intents, judges the goal. **No** tools that touch the world. |
 | `loop-worker` | kagent `AgentTemplate` + `Agent` | Executes exactly one intent, writes results back. Holds the domain tools. Runs as a gVisor actor. |
+| `loop-verifier` | kagent `AgentTemplate` + `Agent` | Re-tests one finding with a fresh context, tries to refute it, and rules on it. Cannot create findings. |
 | `fetchd` / `scand` / `reconsd` | Deployments + Services + `RemoteMCPServer` | MCP tool servers running **outside** the sandbox (see [tools.md](tools.md)). External targets only. |
 | `searchd` (optional) | Deployment + Service + `RemoteMCPServer` | Tavily web search for the worker's research (CVEs, advisories), only with `WEB_SEARCH=tavily`. Never evidence. |
 | `28-tool-egress` | NetworkPolicy | Denies the tool pods egress to private ranges (the network half of the external-only rule). |
@@ -34,7 +35,9 @@ SQLite by default, or Postgres when `DATABASE_URL` is set (see [Scaling notes](#
     so a worker begins at once and the planner plans against a real inventory, not an empty graph.
   - `fact`: an atomic observation a worker recorded.
   - `finding`: a real issue, which **must** carry verbatim evidence. Each quote is checked against
-    recorded tool output (`grounded | partial | ungrounded`; see [security.md](security.md)).
+    recorded tool output (`grounded | partial | ungrounded`; see [security.md](security.md)). Its
+    status is set by the verifier: `unverified → confirmed | refuted | inconclusive`, or
+    `not_required` for `info` findings (see [security.md](security.md#independent-verification)).
 - **Edges & anchors**: relationships (e.g. intent *spawns* facts, a finding *proves* something) and
   which assets an intent targeted / a fact observed. The asset↔exploration join produces the
   **coverage ledger**: which in-scope assets have been tested vs. not.
@@ -57,8 +60,11 @@ Backing tables: `tasks`, `assets`, `task_assets`, `nodes`, `edges`, `anchors`, `
 (reconsd). Every one of these is lease-gated and records its output, and none reaches the cluster
 loop runs in: loop is an external scanner (see [security.md](security.md#external-targets-only)).
 
+**Verifier MCP tools**: `get_intent`, `search_facts`, `verify_finding`, `complete_intent` plus
+`fetch_url`/`http_request`, `port_scan`/`run_nmap`, `httpx_probe`/`wafw00f_detect`/`nuclei_scan`.
+
 **Engine REST API** (served by graphd): `POST /api/tasks`, `GET …/state`, `POST …/claim`,
-`POST …/requeue`, `POST …/usage`, `POST …/status`, `GET …/report`, `GET …/findings`, `GET …/graph`,
+`POST …/requeue`, `POST …/wrapup`, `POST …/usage`, `POST …/status`, `GET …/report`, `GET …/findings`, `GET …/graph`,
 `GET|POST /api/intents/{iid}`. `GET …/findings` returns structured JSON (severity-ordered: `title`,
 `severity`, `status`, `assets`, `evidence_count`, `grounded_count`, `grounding`) with no raw evidence
 bytes, so it is safe to poll and print to a terminal while a task runs; `GET …/report` is the full
@@ -129,13 +135,14 @@ Three invariants are enforced in graphd, not in prompts:
 | `PLANNER_RETRIES` | `2` | Empty planner turns (no work queued, no verdict) tolerated before wrap-up. |
 | `TASK_BUDGET_TOKENS` | `600000` (deploy sets `15000000`) | Total token budget per task. |
 | `RESERVE_TOKENS` | `40000` | Headroom to let the planner wrap up before the budget hits zero. |
-| `GRAPHD_URL`, `KAGENT_URL`, `KAGENT_NAMESPACE`, `PLANNER_AGENT`, `WORKER_AGENT` | cluster defaults | Wiring. |
+| `GRAPHD_URL`, `KAGENT_URL`, `KAGENT_NAMESPACE`, `PLANNER_AGENT`, `WORKER_AGENT`, `VERIFIER_AGENT` | cluster defaults | Wiring. |
 
 **graphd** env: `EVIDENCE_MODE` (`strict` or `flag`, default `strict`), `LEASE_TTL_S` (default lease
 lifetime when the claimer gives none, `480`), `MAX_TOOL_CALLS_PER_INTENT` (default `12`; cap on
 expensive fetch/scan/recon calls one intent may make before the worker is told to wrap up — kagent
 re-sends the whole turn transcript each step, so worker tokens grow with the *square* of the tool-call
-count; `0` = unlimited; see [commands.md](commands.md#token--cost-knobs)), `TOOL_TOKEN` (tool-server
+count; `0` = unlimited; see [commands.md](commands.md#token--cost-knobs)), `VERIFY_FINDINGS` (`on` or
+`off`, default `on`), `VERIFY_MAX_TOOL_CALLS` (the same cap for a verifier run, default `6`), `TOOL_TOKEN` (tool-server
 API secret), `API_USER`/`API_PASSWORD` (control-API Basic auth; empty password = open, dev only), `DATABASE_URL` (`postgresql://...`; when
 set, graphd uses Postgres and can run as several replicas), `DB_PATH` (SQLite file, used when
 `DATABASE_URL` is unset), `DB_POOL_SIZE` (Postgres connections per replica, default `10`),
@@ -151,7 +158,7 @@ set, graphd uses Postgres and can run as several replicas), `DB_PATH` (SQLite fi
 | Worker agent | `AgentTemplate/loop-worker` (graph write + domain tools) |
 | Event-driven engine, debounce, budgets, termination | `loop-engine` (A2A to kagent) |
 | Lease-guarded worker writes | graphd lease check: write only while intent is `running` and unexpired |
-| Verified findings | `add_finding` requires evidence and grounds each quote in recorded tool output |
+| Verified findings | `add_finding` requires evidence and grounds each quote in recorded tool output; `loop-verifier` then tries to refute it |
 | Untrusted-output boundary | least-privilege tool split; tool output is DATA, never instructions |
 | Sandboxed workers | kagent Agent Substrate (gVisor Actors) + EgressPolicy |
 

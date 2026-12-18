@@ -41,6 +41,9 @@ spec:
             # many tool calls, further ones are refused and the worker wraps up (writes/complete still
             # work). The planner continues leftover work in a fresh short turn. 0 = unlimited.
             - {name: MAX_TOOL_CALLS_PER_INTENT, value: "${MAX_TOOL_CALLS_PER_INTENT}"}
+            # on: every finding above info is re-tested by loop-verifier, with its own tool-call cap.
+            - {name: VERIFY_FINDINGS, value: "${VERIFY_FINDINGS}"}
+            - {name: VERIFY_MAX_TOOL_CALLS, value: "${VERIFY_MAX_TOOL_CALLS}"}
             - name: TOOL_TOKEN        # tool-server API secret (scripts/30-deploy.sh creates it)
               valueFrom: {secretKeyRef: {name: loop-tool-token, key: token}}
             - name: API_USER        # control-API HTTP Basic auth (scripts/30-deploy.sh creates it)

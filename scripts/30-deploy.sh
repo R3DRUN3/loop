@@ -27,6 +27,10 @@ export DEBOUNCE_S="${DEBOUNCE_S:-20}"
 #     Worker cost grows ~ (tool calls)^2, so this bounds the biggest token sink. (graphd)
 #   FETCHD_DEFAULT_MAX_BYTES / FETCHD_HARD_MAX_BYTES  per-call body cap / absolute ceiling. (fetchd)
 export MAX_TOOL_CALLS_PER_INTENT="${MAX_TOOL_CALLS_PER_INTENT:-12}"
+# Independent verification: each finding above info is re-tested by loop-verifier, which tries to
+# refute it. Costs about one extra agent run per finding. VERIFY_MAX_TOOL_CALLS caps that run. (graphd)
+export VERIFY_FINDINGS="${VERIFY_FINDINGS:-on}" VERIFY_MAX_TOOL_CALLS="${VERIFY_MAX_TOOL_CALLS:-6}"
+case "$VERIFY_FINDINGS" in on|off) ;; *) echo "unknown VERIFY_FINDINGS: $VERIFY_FINDINGS (on|off)" >&2; exit 2 ;; esac
 export FETCHD_DEFAULT_MAX_BYTES="${FETCHD_DEFAULT_MAX_BYTES:-65536}"
 export FETCHD_HARD_MAX_BYTES="${FETCHD_HARD_MAX_BYTES:-524288}"
 # Replicas of each tool server (fetchd, scand, reconsd). They are stateless, so 2+ means a rollout or
@@ -66,7 +70,7 @@ case "$SYSREPTOR" in
     : "${SYSREPTOR_URL:?SYSREPTOR=cloud needs SYSREPTOR_URL (e.g. https://demo.sysre.pt)}"
     : "${SYSREPTOR_API_TOKEN:?SYSREPTOR=cloud needs SYSREPTOR_API_TOKEN (export it, or set it in .env)}"
     export SYSREPTOR_TOOL="- mcp: {server: {kind: RemoteMCPServer, name: sysreptord}, tools: [publish_report]}"
-    export SYSREPTOR_PLANNER_HINT="When the goal is proven or exhausted, you may dispatch ONE final reporting intent telling a worker to publish the consolidated report to SysReptor with publish_report. Dispatch it last, only once, and never instead of judge_goal."
+    export SYSREPTOR_PLANNER_HINT="When the goal is proven or exhausted, you may dispatch ONE final reporting intent telling a worker to publish the consolidated report to SysReptor with publish_report. Dispatch it last, only once no finding is still unverified, only once overall, and never instead of judge_goal."
     export SYSREPTOR_WORKER_HINT="- Reporting: if your intent is to deliver/publish the report, call publish_report once. It publishes THIS task's consolidated report (findings, evidence, facts) to SysReptor as a note; you do not pass the note text. It goes to the configured SysReptor PROJECT by default: do NOT set personal unless the goal explicitly tells you to use personal notes. This sends engagement data to the operator's SysReptor instance on purpose (unlike web_search). Do not call it for ordinary testing intents." ;;
   *) echo "unknown SYSREPTOR: $SYSREPTOR (off|cloud)" >&2; exit 2 ;;
 esac
@@ -189,7 +193,7 @@ fi
 # Parameterized manifests (image / pull policy / service account / storage) -> envsubst -> apply.
 # 28-tool-egress: the NetworkPolicy that keeps the tool pods off private ranges.
 for f in $DB_MANIFESTS 20-graphd 25-fetchd 26-scand 27-reconsd $SEARCH_MANIFESTS $REPORT_MANIFESTS 28-tool-egress 40-engine; do
-  envsubst '${LOOPKIT_IMAGE} ${SCAND_IMAGE} ${RECON_IMAGE} ${IMAGE_PULL_POLICY} ${SERVICE_ACCOUNT} ${SCAND_SERVICE_ACCOUNT} ${RECON_SERVICE_ACCOUNT} ${TASK_BUDGET_TOKENS} ${DEBOUNCE_S} ${MAX_TOOL_CALLS_PER_INTENT} ${FETCHD_DEFAULT_MAX_BYTES} ${FETCHD_HARD_MAX_BYTES} ${GRAPHD_REPLICAS} ${GRAPHD_STRATEGY} ${GRAPHD_DATA_VOLUME} ${POSTGRES_IMAGE} ${POSTGRES_STORAGE} ${TOOL_REPLICAS} ${SEARCHD_MAX_RESULTS} ${SEARCHD_MAX_CHARS} ${SYSREPTOR_URL} ${SYSREPTOR_PROJECT_ID}' \
+  envsubst '${LOOPKIT_IMAGE} ${SCAND_IMAGE} ${RECON_IMAGE} ${IMAGE_PULL_POLICY} ${SERVICE_ACCOUNT} ${SCAND_SERVICE_ACCOUNT} ${RECON_SERVICE_ACCOUNT} ${TASK_BUDGET_TOKENS} ${DEBOUNCE_S} ${MAX_TOOL_CALLS_PER_INTENT} ${VERIFY_FINDINGS} ${VERIFY_MAX_TOOL_CALLS} ${FETCHD_DEFAULT_MAX_BYTES} ${FETCHD_HARD_MAX_BYTES} ${GRAPHD_REPLICAS} ${GRAPHD_STRATEGY} ${GRAPHD_DATA_VOLUME} ${POSTGRES_IMAGE} ${POSTGRES_STORAGE} ${TOOL_REPLICAS} ${SEARCHD_MAX_RESULTS} ${SEARCHD_MAX_CHARS} ${SYSREPTOR_URL} ${SYSREPTOR_PROJECT_ID}' \
     < "deploy/$f.yaml" | kubectl apply -f -
 done
 # graphd blocks on the database at startup: let the bundled Postgres come up first.

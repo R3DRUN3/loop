@@ -5,6 +5,8 @@ planner/worker agents that call graphd over *real* MCP JSON-RPC, so the whole
 engine <-> A2A <-> graphd path is exercised without a cluster or an LLM.
 
 Goal-text switches:  NEVER_JUDGE (planner never judges)   BURN (every turn reports huge usage)
+                     ENUM (a worker reports the email-vs-word 'username enumeration' false positive)
+The verifier agent refutes ENUM's finding with same-format controls and confirms the others by re-fetching.
 An intent titled with 'crash' returns without calling complete_intent.
 The 'web' worker fetches /page (served here) through a real fetchd, so its finding's evidence is
 grounded in recorded tool output; fabricated evidence and dead/forged leases must be rejected.
@@ -73,6 +75,9 @@ def planner(tid: str) -> int:
         elif not pending and ov["findings"]:
             mcp("judge_goal", {"task_id": tid, "verdict": "proven", "summary": "recovered after empty turns"})
         return 1500
+    if "ENUM" in goal and not intents:
+        mcp("add_intent", {"task_id": tid, "title": "enum login", "instructions": "test login"})
+        return 1500
     if not intents:
         mcp("set_todolist", {"task_id": tid, "text": "1 inspect 2 probe"})
         for t in ("inspect web", "inspect api", "crash probe"):
@@ -91,6 +96,16 @@ def worker(lease: str) -> int:
     title = it["title"]
     if "crash" in title:
         return 1000  # returns without complete_intent
+    if "enum" in title:
+        a = login(lease, "info@mail.com")
+        b = login(lease, "jOrnrandom")
+        r = mcp("add_finding", {"lease": lease, "title": "Username enumeration on login", "severity": "medium",
+                                "description": "errors differ, so info@mail.com exists", "evidence": [a, b]})
+        assert "finding_id" in r, r
+        selfok = mcp("verify_finding", {"lease": lease, "verdict": "confirmed", "reason": "sure", "evidence": [a]})
+        assert "_error" in selfok, "a worker must not verify its own finding"
+        mcp("complete_intent", {"lease": lease, "status": "done", "summary": "found enumeration"})
+        return 1200
     if "web" in title:
         mcp("add_asset", {"lease": lease, "kind": "pod", "key": "demo/web-1"})
         page = mcp("fetch_url", {"lease": lease, "url": f"http://127.0.0.1:{PORT}/page"}, FETCHD)
@@ -123,13 +138,40 @@ def worker(lease: str) -> int:
     return 1200
 
 
+def login(lease: str, user: str) -> str:
+    return mcp("fetch_url", {"lease": lease, "url": f"http://127.0.0.1:{PORT}/login?user={user}"}, FETCHD)["body"]
+
+
+def verifier(lease: str) -> int:
+    it = mcp("get_intent", {"lease": lease})
+    f = it["finding"]
+    assert f["evidence"] and f["description"], f
+    early = mcp("complete_intent", {"lease": lease, "status": "done", "summary": "x"})
+    assert "_error" in early and "no verdict" in early["_error"], early
+    reuse = mcp("verify_finding", {"lease": lease, "verdict": "confirmed", "reason": "r", "evidence": f["evidence"]})
+    assert "_error" in reuse, "the original quotes must not confirm a finding"
+    if "enumeration" in f["title"]:
+        original, c1, c2 = (login(lease, u) for u in ("info@mail.com", "zq8x1@mail.com", "zq8x2@mail.com"))
+        assert original == c1 == c2, (original, c1, c2)
+        v = {"verdict": "refuted", "reason": "made-up emails get the same error; only the format differs",
+             "evidence": [c1]}
+    else:
+        mcp("fetch_url", {"lease": lease, "url": f"http://127.0.0.1:{PORT}/page"}, FETCHD)
+        v = {"verdict": "confirmed", "reason": "re-fetched the manifest", "evidence": f["evidence"]}
+    r = mcp("verify_finding", {"lease": lease, **v})
+    assert r.get("status") == v["verdict"], r
+    mcp("complete_intent", {"lease": lease, "status": "done", "summary": v["verdict"]})
+    return 900
+
+
 async def handle(req):
     body = await req.json()
     text = body["params"]["message"]["parts"][0]["text"]
     try:
         # scripted agents block on HTTP (incl. fetchd calling back to /page here): run off-loop
         if "lease:" in text:
-            tokens = await run_in_threadpool(worker, re.search(r"lease: (\w+)", text).group(1))
+            agent = verifier if req.path_params["name"] == "loop-verifier" else worker
+            tokens = await run_in_threadpool(agent, re.search(r"lease: (\w+)", text).group(1))
         else:
             tokens = await run_in_threadpool(planner, re.search(r"Task id: (\S+)", text).group(1))
         state, out = "TASK_STATE_COMPLETED", "ok"
@@ -146,6 +188,12 @@ async def page(_):
     return PlainTextResponse(PAGE, headers={"X-Test": "curlish", "X-Powered-By": "fake/1.0"})
 
 
+async def login_page(req):
+    # no enumeration oracle: every well-formed email gets one error; non-emails fail validation
+    ok = "@" in req.query_params.get("user", "")
+    return PlainTextResponse("Wrong email or password" if ok else "Invalid email format")
+
+
 async def redir(_):
     # 302 -> /page, for exercising fetchd's manual (re-guarded) redirect following
     return PlainTextResponse("", status_code=302, headers={"Location": "/page", "X-Hop": "1"})
@@ -153,6 +201,7 @@ async def redir(_):
 
 app = Starlette(routes=[Route("/agents/{ns}/{name}", handle, methods=["POST"]),
                         Route("/page", page, methods=["GET"]),
+                        Route("/login", login_page, methods=["GET"]),
                         Route("/redir", redir, methods=["GET"])])
 if __name__ == "__main__":
     uvicorn.run(app, host="127.0.0.1", port=PORT, log_level="warning")

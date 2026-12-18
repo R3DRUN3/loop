@@ -124,7 +124,10 @@ def contract_check():
     # planner must not hold worker tools and vice versa
     tpl = {d["metadata"]["name"]: {t for tl in d["spec"]["tools"] if tl["mcp"]["server"]["name"] == "graphd"
                                    for t in tl["mcp"]["tools"]} for d in docs if d and d["kind"] == "AgentTemplate"}
-    ok &= not (tpl["loop-planner"] & tpl["loop-worker"])
+    ok &= not (tpl["loop-planner"] & tpl["loop-worker"]) and not (tpl["loop-planner"] & tpl["loop-verifier"])
+    check("verify_finding" in tpl["loop-verifier"] and "verify_finding" not in tpl["loop-worker"]
+          and not tpl["loop-verifier"] & {"add_finding", "add_intent", "judge_goal"},
+          "only the verifier can rule on a finding, and it cannot create one")
     check(ok, "tool-binding contract: templates only bind tools graphd serves; planner/worker sets disjoint")
     unleased = [f"{srv}.{t.name}" for srv, mod in (("fetchd", fetchd), ("scand", scand), ("reconsd", reconsd),
                                                   ("searchd", searchd), ("sysreptord", sysreptord))
@@ -337,6 +340,114 @@ def store_unit_checks():
     except ValueError:
         bad_rejected = True
     check(bad_rejected, "an invalid scope entry is rejected when the task is created")
+
+
+def verification_checks():
+    """Every finding above info is re-tested by a verifier intent before the task can close."""
+    from loopkit.store import Store
+
+    def raises(exc, fn, *a, **k):
+        try:
+            fn(*a, **k)
+            return ""
+        except exc as e:
+            return str(e) or "raised"
+
+    def worker(st, goal):
+        tid = st.create_task(goal, seed=False)["task_id"]
+        st.add_intent(tid, "w", "x")
+        w = st.claim_next(tid)["lease"]
+        st.record_output(w, "fetch_url", {"body": "Wrong email or password | Invalid email format"})
+        return tid, w
+    ev = ["Wrong email or password"]
+    s = Store(DB, verify_max_tool_calls=2)
+    tid, w = worker(s, "verify")
+    s.add_finding(w, "banner", "info", "d", ev, ["host:a"])
+    check(s.state(tid)["pending"] == 0 and s.findings(tid)["by_status"] == {"not_required": 1},
+          "info findings are not verified")
+    fid = s.add_finding(w, "enum", "medium", "d", ev, ["host:a"])["finding_id"]
+    s.add_finding(w, "enum", "medium", "d", ev)
+    check(s.state(tid)["pending"] == 1, "a finding above info queues exactly one verification (merges add none)")
+    check("only a verifier" in raises(PermissionError, s.verify_finding, w, "refuted", "r"),
+          "a worker lease cannot rule on a finding")
+    s.complete_intent(w, "done", "ok")
+    before = s.coverage(tid)
+    check("being verified" in raises(ValueError, s.judge, tid, "proven", "x")
+          and "being verified" in raises(ValueError, s.judge, tid, "exhausted", "x"),
+          "judge_goal cannot close the task while a verification is outstanding")
+    v = s.claim_next(tid)
+    gi = s.get_intent(v["lease"])
+    check(v["role"] == "verifier" and gi["finding"]["id"] == fid and gi["assets"],
+          "the verifier intent carries its role, the finding and the finding's assets")
+    check(raises(PermissionError, s.add_finding, v["lease"], "new", "low", "d", ev) != "",
+          "a verifier cannot add findings")
+    check("YOU made" in raises(ValueError, s.verify_finding, v["lease"], "confirmed", "r", ev)
+          and "YOU made" in raises(ValueError, s.verify_finding, v["lease"], "confirmed", "r"),
+          "'confirmed' rejects the original quotes and missing evidence")
+    check("no verdict" in raises(ValueError, s.complete_intent, v["lease"], "done", "x"),
+          "a verifier cannot finish 'done' without a verdict")
+    for _ in range(2):
+        s.record_output(v["lease"], "fetch_url", {"body": "fresh: Wrong email or password"})
+    chk = s.check_lease(v["lease"])
+    check(not chk["valid"] and "verify_finding" in chk["reason"], "verifier intents have their own tool-call budget")
+    s.verify_finding(v["lease"], "confirmed", "reproduced", ev)
+    check("already" in raises(ValueError, s.verify_finding, v["lease"], "refuted", "r"), "a verdict is final")
+    s.complete_intent(v["lease"], "done", "ok")
+    check(s.coverage(tid) == before, "verification does not count as testing an asset in the coverage ledger")
+    check(s.state(tid)["pending"] == 0 and s.judge(tid, "proven", "x")["task_status"] == "done",
+          "the task closes once every verdict is in")
+
+    # info re-recorded with a real severity must not stay unverified
+    tid, w = worker(s, "upgrade")
+    s.add_finding(w, "x", "info", "d", ev)
+    s.add_finding(w, "x", "high", "d", ev)
+    check(s.findings(tid)["findings"][0]["severity"] == "high" and s.state(tid)["pending"] == 1,
+          "an info finding re-recorded with a higher severity is upgraded and verified")
+
+    # crash, then lease expiry: retried once, then inconclusive
+    s.complete_intent(w, "done", "ok")
+    s.finish_intent(s.claim_next(tid)["id"], "failed", "crashed")
+    check(s.state(tid)["pending"] == 1, "a verifier that dies without a verdict is retried")
+    s.claim_next(tid, ttl_s=0.05)
+    time.sleep(0.1)
+    check(s.claim_next(tid) is None and s.findings(tid)["by_status"] == {"inconclusive": 1}
+          and "## Needs manual review" in s.report(tid),
+          "after the last attempt the finding is inconclusive and listed for manual review")
+
+    # a refuted finding is dropped from the deliverable (report + report_json), and a worker
+    # re-recording one is told why
+    tid, w = worker(s, "refute")
+    s.add_finding(w, "enum", "medium", "d", ev)
+    v = s.claim_next(tid)["lease"]
+    s.verify_finding(v, "refuted", "input format differs")
+    rep = s.report(tid)
+    check("## Findings\n_none_" in rep and "Refuted" not in rep
+          and "input format differs" not in rep  # the verification reason is only in the dropped section
+          and not s.report_json(tid)["findings"],
+          "a refuted finding is left out of the report and report_json")
+    check("input format differs" in s.add_finding(w, "enum", "medium", "d", ev)["verification"]
+          and s.findings(tid)["by_status"] == {"refuted": 1},
+          "the refuted finding still exists (live /findings shows it); re-recording returns the reason")
+
+    # a finding recorded while draining (task already closed) is still accepted and verified
+    s.set_status(tid, "done")
+    s.add_finding(w, "late", "low", "d", ev)
+    check(s.claim_next(tid)["role"] == "verifier", "a finding recorded during drain is verified too")
+
+    # budget wrap-up: queued verifications are dropped and no longer block closing
+    tid, w = worker(s, "budget")
+    s.add_finding(w, "a", "low", "d", ev)
+    s.wrapup(tid)
+    s.add_finding(w, "b", "low", "d", ev)
+    check(s.state(tid)["pending"] == 0 and s.findings(tid)["by_status"] == {"unverified": 2}
+          and s.judge(tid, "proven", "x")["task_status"] == "done" and "## Needs manual review" in s.report(tid),
+          "budget wrap-up skips verification; unverified findings need manual review")
+
+    off = Store(DB, verify_findings=False)
+    tid, w = worker(off, "off")
+    off.add_finding(w, "a", "low", "d", ev)
+    check(off.state(tid)["pending"] == 0 and "## Needs manual review" not in off.report(tid),
+          "VERIFY_FINDINGS=off keeps the old behaviour")
 
 
 def reconsd_ffuf_checks():
@@ -665,6 +776,8 @@ def main():
     reset_db()
     store_unit_checks()
     reset_db()
+    verification_checks()
+    reset_db()
     reconsd_ffuf_checks()
     searchd_checks()
     reset_db()
@@ -746,6 +859,16 @@ def main():
               "/report?format=json is terminal-safe (no raw control bytes in the response)")
         check(httpx.get(f"{GRAPHD}/api/tasks/{t}/report").text.startswith("# Report"),
               "default /report (no format) still returns markdown")
+
+        check(fnd["status"] == "confirmed" and fnd["verification"]["grounded"] == [True],
+              "the finding was confirmed by the verifier agent before the planner could close the task")
+
+        # --- 1d false positive: email vs random word reported as username enumeration -> refuted
+        te, ste = run_task("ENUM check the login")
+        fe = httpx.get(f"{GRAPHD}/api/tasks/{te}/findings").json()
+        check(ste["status"] == "done" and fe["by_status"] == {"refuted": 1}
+              and "## Findings\n_none_" in httpx.get(f"{GRAPHD}/api/tasks/{te}/report").text,
+              f"email-vs-word 'username enumeration' is refuted and not reported as a finding ({fe['by_status']})")
 
         # --- 1b planner whiffs its first 2 wakes, then dispatches: retries must keep the task alive
         t1b, st1b = run_task("LATE_DISPATCH find it", PLANNER_RETRIES=2)

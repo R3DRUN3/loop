@@ -65,7 +65,7 @@ if d.get("summary"): print("\n"+d["summary"])
 print("\n== findings ({}) ==".format(len(d["findings"])))
 for f in d["findings"]:
     assets=", ".join(f["assets"]) or "-"
-    print("{:8} | {:10} | {}/{} grounded | {}  ({})".format(
+    print("{:8} | {:12} | {}/{} grounded | {}  ({})".format(
         f["severity"].upper(), f["status"], f["grounded_count"], f["evidence_count"], f["title"], assets))
 ' || echo "(could not render findings; try: curl -s ... /api/tasks/$TID/report?format=json)"
 curl -s "${AUTH[@]}" "localhost:18080/api/tasks/$TID/report" -o "$REPORT"

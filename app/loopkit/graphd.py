@@ -30,7 +30,9 @@ from .store import Store
 STORE = Store(os.environ.get("DATABASE_URL") or os.environ.get("DB_PATH", ":memory:"),
               evidence_mode=os.environ.get("EVIDENCE_MODE", "strict"),
               lease_ttl_s=float(os.environ.get("LEASE_TTL_S", "480")),
-              max_tool_calls_per_intent=int(os.environ.get("MAX_TOOL_CALLS_PER_INTENT", "12")))
+              max_tool_calls_per_intent=int(os.environ.get("MAX_TOOL_CALLS_PER_INTENT", "12")),
+              verify_findings=os.environ.get("VERIFY_FINDINGS", "on") != "off",
+              verify_max_tool_calls=int(os.environ.get("VERIFY_MAX_TOOL_CALLS", "6")))
 # Shared secret for the tool-server API (/api/leases/*). Agents never get it, so a worker cannot
 # forge "tool output" to ground fabricated evidence. Empty = open (local dev only).
 TOOL_TOKEN = os.environ.get("TOOL_TOKEN", "")
@@ -106,7 +108,8 @@ def search_graph(task_id: str, query: str) -> list[dict]:
 def judge_goal(task_id: str, verdict: str, summary: str) -> dict:
     """Close or continue the goal. verdict: 'proven' (goal met, closes the task),
     'continue' (more work is queued), 'exhausted' (nothing left worth trying; only allowed
-    when no intents are pending/running). `summary` is the final answer for a human."""
+    when no intents are pending/running). Both closing verdicts are refused while findings are still
+    being verified. `summary` is the final answer for a human."""
     return STORE.judge(task_id, verdict, summary)
 
 
@@ -145,9 +148,21 @@ def add_finding(lease: str, title: str, severity: str, description: str,
     this is where your curl/nmap/etc. commands go; do NOT put commands in `evidence`, they are
     inputs and would be rejected as ungrounded).
     `remediation`: how to fix it (free text).
+    Anything above `info` is then re-tested by an independent verifier that tries to refute it.
     Re-recording the same finding later fills any of these left empty the first time."""
     return STORE.add_finding(lease, title, severity, description, evidence, asset_keys,
                              impact, poc, remediation)
+
+
+@tool
+def verify_finding(lease: str, verdict: str, reason: str, evidence: list[str] | None = None) -> dict:
+    """VERIFIER ONLY: rule once on the finding your intent names.
+    verdict: 'confirmed' (you reproduced it AND ruled out the benign explanations), 'refuted' (a benign
+    explanation accounts for it) or 'inconclusive' (you could not settle it, e.g. a needed control is
+    unavailable). `reason`: what you compared and why it leads to this verdict.
+    `evidence`: short verbatim quotes from the output of tool calls YOU made under this lease; required
+    for 'confirmed' (quotes from the original finding are not accepted)."""
+    return STORE.verify_finding(lease, verdict, reason, evidence)
 
 
 @tool
@@ -260,6 +275,12 @@ async def task_claim(req: Request):
 @_api
 async def task_requeue(req: Request):
     return _j({"requeued": STORE.requeue_running(req.path_params["tid"])})
+
+
+@mcp.custom_route("/api/tasks/{tid}/wrapup", methods=["POST"])
+@_api
+async def task_wrapup(req: Request):
+    return _j(STORE.wrapup(req.path_params["tid"]))
 
 
 @mcp.custom_route("/api/tasks/{tid}/usage", methods=["POST"])

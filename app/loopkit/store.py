@@ -24,6 +24,11 @@ Design rules enforced in this file, not in prompts:
     verbatim in a recorded output of the same task. EVIDENCE_MODE=strict rejects
     ungrounded quotes (the default); flag accepts them but labels them. Output of research tools
     (NON_EVIDENCE_TOOLS: web_search) is recorded too, but never grounds a quote.
+  - Independent verification: grounding proves a quote is real, not that the conclusion follows.
+    So every new finding above `info` queues a verifier intent (body role=verifier), run by a
+    separate agent that tries to refute it. Only that intent's lease can set the verdict,
+    'confirmed' needs quotes from the verifier's OWN tool output, and the planner cannot close the
+    task while a verification is outstanding.
 
 Two backends, one set of SQL (written in the common subset, see _pg_sql for the two rewrites):
   * SQLite   (a file path or ':memory:')     one process, one writer: a process-wide RLock plus
@@ -195,6 +200,16 @@ class _Postgres:
     def close(self) -> None:
         self.pool.close()
 
+# Finding statuses: 'unverified' until a verifier rules; 'not_required' = info severity, never verified.
+VERDICTS = ("confirmed", "refuted", "inconclusive")
+VERIFY_ATTEMPTS = 2  # verifier runs that may end without a verdict before it becomes 'inconclusive'
+VERIFIER_ROLE = "verifier"
+# matches the role as json.dumps writes it in an intent body (quotes inside values are escaped, so
+# instructions text can never match)
+VERIFIER_LIKE = f'%"role": "{VERIFIER_ROLE}"%'
+VERIFY_INSTRUCTIONS = (
+    "Try to REFUTE the finding in `finding` with your own fresh requests, then call verify_finding "
+    "once with your verdict and complete_intent.")
 SEVERITIES = ("info", "low", "medium", "high", "critical")
 OPEN = ("pending", "running", "done")  # statuses that block a duplicate intent
 EVIDENCE_MODES = ("flag", "strict")
@@ -283,7 +298,8 @@ def _split_key(ref: str) -> tuple[str, str]:
 
 class Store:
     def __init__(self, path: str = ":memory:", evidence_mode: str = "strict", lease_ttl_s: float = 480,
-                 max_tool_calls_per_intent: int = 0):
+                 max_tool_calls_per_intent: int = 0, verify_findings: bool = True,
+                 verify_max_tool_calls: int = 6):
         if evidence_mode not in EVIDENCE_MODES:
             raise ValueError(f"evidence_mode must be one of {EVIDENCE_MODES}")
         self.evidence_mode, self.lease_ttl_s = evidence_mode, float(lease_ttl_s)
@@ -294,6 +310,8 @@ class Store:
         # complete_intent still work), so the worker wraps up and the planner continues the rest in a
         # fresh, short turn. 0 = unlimited (old behavior). Does not gate add_fact/add_finding.
         self.max_tool_calls_per_intent = int(max_tool_calls_per_intent)
+        self.verify_findings = bool(verify_findings)
+        self.verify_max_tool_calls = int(verify_max_tool_calls)  # same budget, for verifier intents
         # `path` is a SQLite file / ':memory:', or a postgres:// URL (see the module docstring).
         self.backend = _Postgres(path) if path.startswith(("postgres://", "postgresql://")) else _SQLite(path)
 
@@ -494,12 +512,101 @@ class Store:
         with self.tx(tid) as db:
             t = self._task(db, tid)
             st = self.state(tid)
+            waiting = self._verifying(db, tid)
+            if verdict != "continue" and waiting and not self._wrapping_up(db, tid):
+                raise ValueError(
+                    f"cannot close the task yet: {waiting} finding(s) are still being verified by an independent "
+                    "verifier. End your turn now (do not poll); you are woken when a verdict lands.")
             if verdict == "exhausted" and (st["pending"] or st["running"]):
                 raise ValueError("cannot declare exhausted while intents are still pending/running")
             status = {"proven": "done", "exhausted": "exhausted"}.get(verdict, t["status"])
             db.execute("UPDATE tasks SET verdict=?, summary=?, status=?, updated=? WHERE id=?",
                        (verdict, summary, status, _now(), tid))
         return {"task_status": status}
+
+    # -------------------------------------------------- finding verification
+    def _verifying(self, db, tid: str) -> int:
+        return db.execute("SELECT COUNT(*) c FROM nodes WHERE task_id=? AND type='intent' "
+                          "AND status IN ('pending','running') AND body LIKE ?", (tid, VERIFIER_LIKE)).fetchone()["c"]
+
+    def _wrapping_up(self, db, tid: str) -> bool:
+        return db.execute("SELECT 1 FROM nodes WHERE task_id=? AND type='goal' AND status='wrapup'",
+                          (tid,)).fetchone() is not None
+
+    def wrapup(self, tid: str) -> dict:
+        """Engine: the budget is nearly gone and nothing more will be claimed. Drop queued
+        verifications and stop queueing new ones, so they can't block the final verdict. Those
+        findings stay 'unverified' and are reported as needing manual review."""
+        with self.tx(tid) as db:
+            self._task(db, tid)
+            db.execute("UPDATE nodes SET status='wrapup' WHERE task_id=? AND type='goal'", (tid,))
+            rows = db.execute("SELECT id,body FROM nodes WHERE task_id=? AND type='intent' AND status='pending' "
+                              "AND body LIKE ?", (tid, VERIFIER_LIKE)).fetchall()
+            for r in rows:
+                body = {**json.loads(r["body"]), "summary": "skipped: token budget nearly exhausted"}
+                db.execute("UPDATE nodes SET status='failed', body=?, updated=? WHERE id=?",
+                           (json.dumps(body), _now(), r["id"]))
+        return {"verifications_skipped": len(rows)}
+
+    def _queue_verification(self, db, tid: str, fid: str, title: str, attempt: int = 1) -> None:
+        """Inserted directly rather than through add_intent: a worker finishing during the engine's
+        drain phase may record a finding after the task left 'running', and it is verified too."""
+        if not self.verify_findings or self._wrapping_up(db, tid):
+            return
+        iid = _id("intent")
+        suffix = f" (attempt {attempt})" if attempt > 1 else ""
+        db.execute("INSERT INTO nodes(id,task_id,type,title,body,status,created,updated) VALUES(?,?,?,?,?,?,?,?)",
+                   (iid, tid, "intent", f"Verify {fid}: {title.strip()}{suffix}",
+                    json.dumps({"instructions": VERIFY_INSTRUCTIONS, "role": VERIFIER_ROLE,
+                                "finding_id": fid, "attempt": attempt}), "pending", _now(), _now()))
+        db.execute("INSERT INTO edges VALUES(?,?,?) ON CONFLICT DO NOTHING", (fid, iid, "spawns"))
+
+    def _verifier_ended(self, db, tid: str, body: dict) -> None:
+        """A running intent just ended. If it was a verifier that left no verdict (crash, timeout,
+        gave up), retry, then settle on 'inconclusive' so a finding never waits forever."""
+        if body.get("role") != VERIFIER_ROLE:
+            return
+        f = db.execute("SELECT * FROM nodes WHERE id=?", (body["finding_id"],)).fetchone()
+        if not f or f["status"] != "unverified":
+            return
+        if body.get("attempt", 1) < VERIFY_ATTEMPTS:
+            self._queue_verification(db, tid, f["id"], f["title"], body.get("attempt", 1) + 1)
+            return
+        self._set_verdict(db, f, "inconclusive",
+                          f"no verdict after {VERIFY_ATTEMPTS} verifier runs: {body.get('summary', '')}", [], [])
+
+    def _set_verdict(self, db, f, verdict: str, reason: str, evidence: list[str], flags: list[bool]) -> None:
+        body = json.loads(f["body"])
+        body["verification"] = {"reason": reason, "evidence": evidence, "grounded": flags}
+        db.execute("UPDATE nodes SET status=?, body=?, updated=? WHERE id=?",
+                   (verdict, json.dumps(body), _now(), f["id"]))
+
+    def verify_finding(self, lease: str, verdict: str, reason: str, evidence: list[str] | None = None) -> dict:
+        verdict, reason = verdict.strip().lower(), reason.strip()
+        if verdict not in VERDICTS:
+            raise ValueError(f"verdict must be one of {VERDICTS}")
+        if not reason:
+            raise ValueError("reason is required: what you tested and why it supports this verdict")
+        evidence = [e.strip() for e in (evidence or []) if e and e.strip()]
+        with self.tx() as db:
+            it, t = self._lease(db, lease)
+            body = json.loads(it["body"])
+            if body.get("role") != VERIFIER_ROLE:
+                raise PermissionError("only a verifier intent may rule on a finding")
+            f = db.execute("SELECT * FROM nodes WHERE id=?", (body["finding_id"],)).fetchone()
+            if f["status"] != "unverified":
+                raise ValueError(f"this finding is already {f['status']}; call complete_intent and stop")
+            # only output of THIS intent counts: re-quoting the original evidence is not a re-test
+            flags = [self._grounded(db, t["id"], e, it["id"]) for e in evidence]
+            if verdict == "confirmed" and not (flags and all(flags)):
+                bad = "; ".join(repr(e[:160]) for e, ok in zip(evidence, flags) if not ok) or "no quotes given"
+                raise ValueError(
+                    f"'confirmed' needs evidence quoted verbatim from tool calls YOU made under this lease "
+                    f"(the original finding's quotes do not count): {bad}. Re-run the proof and quote its output, "
+                    "or use 'inconclusive'.")
+            self._set_verdict(db, f, verdict, reason, evidence, flags)
+            self._bump(db, t["id"])
+        return {"finding_id": f["id"], "status": verdict, "evidence_grounded": flags}
 
     # --------------------------------------------------- engine-side lifecycle
     def _reap_expired(self, db, tid: str) -> int:
@@ -511,6 +618,7 @@ class Store:
             body["summary"] = "lease expired before the worker called complete_intent"
             db.execute("UPDATE nodes SET status='failed', lease=NULL, lease_expires=NULL, body=?, updated=? "
                        "WHERE id=?", (json.dumps(body), _now(), r["id"]))
+            self._verifier_ended(db, tid, body)
         if rows:
             self._bump(db, tid)
         return len(rows)
@@ -533,6 +641,7 @@ class Store:
             ids = [r["asset_id"] for r in db.execute(
                 "SELECT asset_id FROM anchors WHERE node_id=? AND role='target'", (row["id"],))]
             return {"id": row["id"], "lease": lease, "lease_expires": expires, "title": row["title"],
+                    "role": json.loads(row["body"]).get("role", "worker"),  # which agent the engine runs
                     "instructions": json.loads(row["body"]).get("instructions", ""),
                     "assets": self._asset_view(db, ids), "goal": t["goal"]}
 
@@ -549,6 +658,8 @@ class Store:
             body["summary"] = summary
             db.execute("UPDATE nodes SET status=?, body=?, lease=NULL, lease_expires=NULL, updated=? WHERE id=?",
                        (status, json.dumps(body), _now(), intent_id))
+            if row["status"] == "running":
+                self._verifier_ended(db, row["task_id"], body)
             self._bump(db, row["task_id"])
         return {"intent_id": intent_id, "status": status}
 
@@ -587,12 +698,19 @@ class Store:
                 it, t = self._lease(db, lease)
             except PermissionError:
                 return {"valid": False}
-            if self.max_tool_calls_per_intent:
+            verifier = json.loads(it["body"]).get("role") == VERIFIER_ROLE
+            cap = self.verify_max_tool_calls if verifier else self.max_tool_calls_per_intent
+            if cap:
                 n = db.execute("SELECT COUNT(*) c FROM tool_outputs WHERE intent_id=?",
                                     (it["id"],)).fetchone()["c"]
-                if n >= self.max_tool_calls_per_intent:
+                if n >= cap and verifier:
                     return {"valid": False, "reason": (
-                        f"tool-call budget for this intent reached ({n}/{self.max_tool_calls_per_intent} "
+                        f"tool-call budget for this verification reached ({n}/{cap} fetch/scan/recon calls). "
+                        "Do NOT retry this tool. Call verify_finding now with what you have ('inconclusive' "
+                        "if it is not settled), then complete_intent.")}
+                if n >= cap:
+                    return {"valid": False, "reason": (
+                        f"tool-call budget for this intent reached ({n}/{cap} "
                         "fetch/scan/recon calls). Do NOT retry this tool. Record what you found with "
                         "add_fact/add_finding (verbatim evidence) and call complete_intent now; the "
                         "planner will dispatch a focused follow-up intent if more work is needed.")}
@@ -619,13 +737,15 @@ class Store:
                        (t["id"], it["id"], tool[:80], text, _now()))
         return {"recorded": True, "chars": len(text)}
 
-    def _grounded(self, db, tid: str, quote: str) -> bool:
+    def _grounded(self, db, tid: str, quote: str, intent_id: str | None = None) -> bool:
+        """Does `quote` occur in recorded tool output of the task (or only of `intent_id`)?"""
         frags = _fragments(quote)
         if sum(len(f) for f in frags) < MIN_QUOTE_CHARS:
             return False
         skip = ",".join("?" * len(NON_EVIDENCE_TOOLS))
-        return all(db.execute(f"SELECT 1 FROM tool_outputs WHERE task_id=? AND tool NOT IN ({skip}) "
-                              "AND instr(text, ?)>0 LIMIT 1", (tid, *NON_EVIDENCE_TOOLS, f)).fetchone()
+        only, args = (" AND intent_id=?", (intent_id,)) if intent_id else ("", ())
+        return all(db.execute(f"SELECT 1 FROM tool_outputs WHERE task_id=? AND tool NOT IN ({skip}){only} "
+                              "AND instr(text, ?)>0 LIMIT 1", (tid, *NON_EVIDENCE_TOOLS, *args, f)).fetchone()
                    for f in frags)
 
     def task_of_lease(self, lease: str) -> str:
@@ -636,8 +756,13 @@ class Store:
     def get_intent(self, lease: str) -> dict:
         with self.conn() as db:
             it, t = self._lease(db, lease)
+            body = json.loads(it["body"])
+            # a verifier works on its finding's assets. They are not 'target' anchors of its intent,
+            # or re-checking one finding would mark the asset as tested in the coverage ledger.
+            verifying = body.get("finding_id") if body.get("role") == VERIFIER_ROLE else None
             targets = [r["asset_id"] for r in db.execute(
-                "SELECT asset_id FROM anchors WHERE node_id=? AND role='target'", (it["id"],))]
+                "SELECT asset_id FROM anchors WHERE node_id=? AND role=?",
+                (verifying or it["id"], "observed" if verifying else "target"))]
             prior = []
             if targets:
                 q = ",".join("?" * len(targets))
@@ -645,9 +770,15 @@ class Store:
                     f"SELECT DISTINCT n.id, n.title, n.created FROM nodes n JOIN anchors a ON a.node_id=n.id "
                     f"WHERE n.type='fact' AND n.task_id=? AND a.asset_id IN ({q}) ORDER BY n.created DESC LIMIT 20",
                     (t["id"], *targets))]
-            return {"goal": t["goal"], "brief": t["brief"], "intent_id": it["id"], "title": it["title"],
-                    "instructions": json.loads(it["body"]).get("instructions", ""),
-                    "assets": self._asset_view(db, targets), "known_facts_about_these_assets": prior}
+            out = {"goal": t["goal"], "brief": t["brief"], "intent_id": it["id"], "title": it["title"],
+                   "instructions": body.get("instructions", ""),
+                   "assets": self._asset_view(db, targets), "known_facts_about_these_assets": prior}
+            if verifying:
+                f = db.execute("SELECT * FROM nodes WHERE id=?", (verifying,)).fetchone()
+                fb = json.loads(f["body"])
+                out["finding"] = {"id": f["id"], "title": f["title"], "severity": f["severity"],
+                                  **{k: fb.get(k, "") for k in ("description", "impact", "poc", "evidence")}}
+            return out
 
     def add_asset(self, lease: str, kind: str, key: str, parent: str = "", attrs: dict | None = None) -> dict:
         with self.tx() as db:
@@ -689,7 +820,12 @@ class Store:
             raise ValueError("a finding needs at least one evidence quote copied verbatim from tool output")
         with self.tx() as db:
             it, t = self._lease(db, lease)
+            if json.loads(it["body"]).get("role") == VERIFIER_ROLE:
+                raise PermissionError("a verifier rules on its finding with verify_finding; it cannot add findings")
             flags = [self._grounded(db, t["id"], e) for e in evidence]
+            # info findings are observations, not claims worth a verifier run
+            status = "not_required" if self.verify_findings and severity == "info" else "unverified"
+            settled = ""
             if self.evidence_mode == "strict" and not all(flags):
                 bad = "; ".join(repr(e[:160]) for e, ok in zip(evidence, flags) if not ok)
                 raise ValueError(
@@ -697,7 +833,7 @@ class Store:
                     f"exactly from a fetch/scan/recon tool result about the target (called with your lease; web_search "
                     f"results are research, never evidence), at least "
                     f"{MIN_QUOTE_CHARS} characters; join separate parts with '...'.")
-            dup = [r for r in db.execute("SELECT id,body FROM nodes WHERE task_id=? AND type='finding'", (t["id"],))
+            dup = [r for r in db.execute("SELECT * FROM nodes WHERE task_id=? AND type='finding'", (t["id"],))
                    if _norm(json.loads(r["body"]).get("_t", "")) == _norm(title)]
             if dup:  # merge evidence into the existing finding instead of duplicating it
                 body = json.loads(dup[0]["body"])
@@ -708,6 +844,14 @@ class Store:
                         body[k] = v
                 db.execute("UPDATE nodes SET body=?, updated=? WHERE id=?", (json.dumps(body), _now(), dup[0]["id"]))
                 fid, merged = dup[0]["id"], True
+                if dup[0]["status"] == "not_required" and status == "unverified":
+                    # first seen as info, now claimed as more: adopt the severity and verify it
+                    db.execute("UPDATE nodes SET severity=?, status=? WHERE id=?", (severity, status, fid))
+                    self._queue_verification(db, t["id"], fid, title)
+                elif dup[0]["status"] in ("refuted", "inconclusive"):
+                    settled = (f"this finding was already {dup[0]['status']} by an independent verifier: "
+                               f"{body.get('verification', {}).get('reason', '')} Do not re-record it unless you have "
+                               "new proof that answers that reason; then use a new, more specific title.")
             else:
                 fid, merged = _id("finding"), False
                 db.execute("INSERT INTO nodes(id,task_id,type,title,body,status,severity,created,updated) "
@@ -716,7 +860,9 @@ class Store:
                             json.dumps({"_t": title, "description": description, "impact": impact,
                                         "poc": poc, "remediation": remediation, "evidence": evidence,
                                         "grounded": flags}),
-                            "unverified", severity, _now(), _now()))
+                            status, severity, _now(), _now()))
+                if status == "unverified":
+                    self._queue_verification(db, t["id"], fid, title)
             db.execute("INSERT INTO edges VALUES(?,?,?) ON CONFLICT DO NOTHING", (it["id"], fid, "proves"))
             ids, _ = self._asset_ids(db, t["scope"], asset_refs or [], create=True)
             for aid in ids:
@@ -727,11 +873,17 @@ class Store:
         if not all(flags):
             out["note"] = ("some evidence was not found verbatim in recorded tool output; the finding is kept "
                            "but labelled ungrounded. Prefer exact quotes from tool results.")
+        if settled:
+            out["verification"] = settled
         return out
 
     def complete_intent(self, lease: str, status: str, summary: str) -> dict:
         with self.tx() as db:  # one transaction: the lease can't lapse between the check and the write
             it, _ = self._lease(db, lease)
+            body = json.loads(it["body"])
+            if status == "done" and body.get("role") == VERIFIER_ROLE and db.execute(
+                    "SELECT 1 FROM nodes WHERE id=? AND status='unverified'", (body["finding_id"],)).fetchone():
+                raise ValueError("no verdict yet: call verify_finding (confirmed|refuted|inconclusive) first")
             return self.finish_intent(it["id"], status, summary)
 
     def search(self, tid: str, query: str, types: tuple[str, ...] = ("fact", "finding", "intent")) -> list[dict]:
@@ -771,13 +923,16 @@ class Store:
                         "summary": json.loads(r["body"]).get("summary", ""),
                         "targets": self._anchored_role(db, r["id"], "target")}
                        for r in db.execute("SELECT * FROM nodes WHERE task_id=? AND type='intent' "
-                                           "ORDER BY created DESC LIMIT 40", (tid,))]
+                                           "AND body NOT LIKE ? ORDER BY created DESC LIMIT 40",
+                                           (tid, VERIFIER_LIKE))]  # verdicts show on the findings instead
+            verifying = self._verifying(db, tid)
             facts = [{"id": r["id"], "text": r["title"], "assets": self._anchored(db, r["id"])}
                      for r in db.execute("SELECT * FROM nodes WHERE task_id=? AND type='fact' "
                                          "ORDER BY created DESC LIMIT 40", (tid,))]
             findings = [{"id": r["id"], "title": r["title"], "severity": r["severity"], "status": r["status"],
                          "evidence_count": len(json.loads(r["body"]).get("evidence", [])),
                          "grounding": _grounding(json.loads(r["body"]).get("grounded", [])),
+                         "verification_reason": json.loads(r["body"]).get("verification", {}).get("reason", ""),
                          "assets": self._anchored(db, r["id"])}
                         for r in db.execute("SELECT * FROM nodes WHERE task_id=? AND type='finding' "
                                             "ORDER BY created", (tid,))]
@@ -785,7 +940,7 @@ class Store:
                          "verdict": t["verdict"]},
                 "todolist": t["todolist"], "counts": self.state(tid),
                 "intents_newest_first": intents, "facts_newest_first": facts,
-                "findings": findings, "coverage": self.coverage(tid)}
+                "findings": findings, "findings_being_verified": verifying, "coverage": self.coverage(tid)}
 
     def findings(self, tid: str) -> dict:
         """Structured findings for this task, severity-ordered (critical first), live: it reads the
@@ -806,11 +961,15 @@ class Store:
                               "status": r["status"], "assets": self._anchored(db, r["id"]),
                               "evidence_count": len(b.get("evidence", [])),
                               "grounded_count": sum(1 for g in gr if g),
-                              "grounding": _grounding(gr)})
+                              "grounding": _grounding(gr),
+                              "verification_reason": b.get("verification", {}).get("reason", "")})
         by_sev: dict[str, int] = {}
+        by_status: dict[str, int] = {}
         for it in items:
             by_sev[it["severity"]] = by_sev.get(it["severity"], 0) + 1
-        return {"task_id": tid, "count": len(items), "by_severity": by_sev, "findings": items}
+            by_status[it["status"]] = by_status.get(it["status"], 0) + 1
+        return {"task_id": tid, "count": len(items), "by_severity": by_sev, "by_status": by_status,
+                "findings": items}
 
     def list_intents(self, tid: str, status: str = "") -> list[dict]:
         q, args = "SELECT * FROM nodes WHERE task_id=? AND type='intent'", [tid]
@@ -845,19 +1004,33 @@ class Store:
             summ = self._task(db, tid)["summary"]
             if summ:
                 L += ["## Summary", summ, ""]
-            L.append("## Findings")
             fs = list(db.execute("SELECT * FROM nodes WHERE task_id=? AND type='finding' "
                                       "ORDER BY CASE severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 "
                                       "WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END", (tid,)))
-            if not fs:
-                L.append("_none_")
-            for f in fs:
+            # what a human should act on comes first. Findings the verifier REFUTED are dropped
+            # entirely: they do not belong in the deliverable (see also report_json).
+            review = ("inconclusive", "unverified") if self.verify_findings else ("inconclusive",)
+            sections = [("## Findings", [f for f in fs if f["status"] not in (*review, "refuted")]),
+                        ("## Needs manual review", [f for f in fs if f["status"] in review])]
+            flat: list[Any] = []
+            for i, (head, group) in enumerate(sections):
+                if group or i == 0:
+                    flat += [head, *(group or ["_none_"])]
+            for f in flat:
+                if isinstance(f, str):
+                    L += ["", f] if f != "_none_" else [f]
+                    continue
                 b = json.loads(f["body"])
                 ev, gr = b.get("evidence", []), b.get("grounded", [])
                 L += ["", f"### [{f['severity'].upper()}] {f['title']}  ({f['status']}, evidence {_grounding(gr)})",
                       f"Assets: {', '.join(self._anchored(db, f['id'])) or '-'}", ""]
                 if b.get("impact"):
                     L += ["**Impact**", "", b["impact"], ""]
+                v = b.get("verification")
+                if v:
+                    L += [f"**Verification: {f['status']}**", "", v["reason"], ""]
+                    L += [f"> {'' if ok else '[UNGROUNDED] '}{e}" for e, ok in zip(v["evidence"], v["grounded"])]
+                    L += [""] if v["evidence"] else []
                 L += ["**Description**", "", b.get("description", ""), ""]
                 if b.get("poc"):
                     # PoC is free text (reproduction steps/commands), fenced so commands stay verbatim.
@@ -884,7 +1057,9 @@ class Store:
         with self.conn() as db:
             t = self._task(db, tid)
             findings = []
-            for f in db.execute("SELECT * FROM nodes WHERE task_id=? AND type='finding' "
+            # refuted findings are left out of the deliverable (as in report()); the live /findings
+            # endpoint still shows them for anyone watching a run.
+            for f in db.execute("SELECT * FROM nodes WHERE task_id=? AND type='finding' AND status<>'refuted' "
                                      "ORDER BY CASE severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 "
                                      "WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END, created", (tid,)):
                 b = json.loads(f["body"])
@@ -894,6 +1069,7 @@ class Store:
                     "grounding": _grounding(gr), "assets": self._anchored(db, f["id"]),
                     "description": b.get("description", ""), "impact": b.get("impact", ""),
                     "poc": b.get("poc", ""), "remediation": b.get("remediation", ""),
+                    "verification": b.get("verification"),
                     "evidence": [{"quote": e, "grounded": bool(gr[i]) if i < len(gr) else None}
                                  for i, e in enumerate(ev)],
                     "evidence_count": len(ev), "grounded_count": sum(1 for g in gr if g)})
