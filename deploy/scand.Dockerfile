@@ -1,5 +1,5 @@
 # scand = the loopkit MCP code + the nmap binary. Separate from loopkit:dev so graphd/engine
-# stay lean. Runs as root (nmap SYN/UDP need raw sockets; the pod also adds NET_RAW/NET_ADMIN).
+# stay lean. Runs as root (nmap SYN/UDP need raw sockets; the pod keeps only NET_RAW).
 FROM python:3.13-slim
 WORKDIR /srv
 RUN apt-get update && apt-get install -y --no-install-recommends nmap \

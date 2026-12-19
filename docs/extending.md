@@ -34,8 +34,9 @@ Use `fetchd` as the template (smallest example). Four steps:
 2. **Image** (only if it needs extra binaries): a Dockerfile like `deploy/scand.Dockerfile` or
    `deploy/recon.Dockerfile`. Otherwise reuse `loop:dev` and just set the `command`.
 3. **Manifest**: `deploy/NN-<name>.yaml` with a Deployment + Service + `RemoteMCPServer` (copy
-   `25-fetchd.yaml`), including the `loop-role: tool` pod label so `28-tool-egress.yaml` applies.
-   Add `NET_RAW`/`NET_ADMIN` only if it needs raw sockets. Parameterize the image
+   `25-fetchd.yaml`), including the `loop-role: tool` pod label so `28-tool-egress.yaml` and
+   `28-ingress.yaml` apply, and its security context and resource limits. The root filesystem is
+   read-only: mount an `emptyDir` wherever the tool writes. Add `NET_RAW` only if it needs raw sockets. Parameterize the image
    with `${…}` for `envsubst`.
 4. **Wire it in**: add the server + tool names to `loop-worker` in `30-agents.yaml`; add the build +
    `envsubst` + rollout in `scripts/30-deploy.sh`; add the server to the `served` map in

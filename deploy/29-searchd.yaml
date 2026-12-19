@@ -23,6 +23,8 @@ spec:
                 labelSelector: {matchLabels: {app: searchd}}
                 topologyKey: kubernetes.io/hostname
       serviceAccountName: ${SERVICE_ACCOUNT}
+      automountServiceAccountToken: false   # loop never calls the Kubernetes API
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, seccompProfile: {type: RuntimeDefault}}
       containers:
         - name: searchd
           image: ${LOOPKIT_IMAGE}
@@ -38,6 +40,11 @@ spec:
               valueFrom: {secretKeyRef: {name: loop-tool-token, key: token}}
           ports: [{containerPort: 8080}]
           readinessProbe: {httpGet: {path: /healthz, port: 8080}}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          resources: {requests: {cpu: 50m, memory: 128Mi}, limits: {cpu: 500m, memory: 256Mi}}
+          volumeMounts: [{name: tmp, mountPath: /tmp}]
+      volumes:
+        - {name: tmp, emptyDir: {sizeLimit: 64Mi}}
 ---
 apiVersion: policy/v1
 kind: PodDisruptionBudget

@@ -2,7 +2,7 @@
 
 Same trick as fetchd: a sandboxed actor can't open raw TCP/UDP (its egress is the HTTP(S)
 agentgateway, DNS-origin scoped, IP-literals rejected). But THIS runs as a normal pod with
-full pod networking + NET_RAW/NET_ADMIN, so it can SYN/UDP/connect-scan any reachable host.
+full pod networking + NET_RAW, so it can SYN/UDP/connect-scan any reachable host.
 The worker calls port_scan / run_nmap; scand runs nmap and returns the output as tool DATA.
 
 TARGETS: external only. Every target -- including the positional targets inside a raw run_nmap

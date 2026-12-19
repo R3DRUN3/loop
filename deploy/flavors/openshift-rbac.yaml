@@ -1,7 +1,8 @@
 # OpenShift ONLY: the default "restricted-v2" SCC forbids added capabilities, so scand (which
-# needs NET_RAW/NET_ADMIN for nmap SYN/UDP scans) must run under a ServiceAccount bound to an SCC
-# that allows them. graphd/fetchd/engine don't need extra privileges but run as root in their base
-# image, so they get an anyuid-style SCC to keep the image unchanged.
+# needs NET_RAW for nmap SYN/UDP scans) must run as root under a ServiceAccount bound to an SCC that
+# allows it. The other pods are unprivileged but run as fixed uids (10001, Postgres 70), which
+# restricted-v2 refuses too, so they get an SCC that accepts any uid. Its one capability, CHOWN, is for
+# graphd's DB=sqlite init container.
 #
 # scripts/30-deploy.sh applies this (and sets SERVICE_ACCOUNT=loopkit, SCAND_SERVICE_ACCOUNT=
 # loopkit-scand) only when FLAVOR=openshift. Requires the security.openshift.io API (OpenShift).
@@ -17,7 +18,8 @@ apiVersion: security.openshift.io/v1
 kind: SecurityContextConstraints
 metadata: {name: loopkit-anyuid}
 allowPrivilegedContainer: false
-allowPrivilegeEscalation: true
+allowPrivilegeEscalation: false
+seccompProfiles: [runtime/default]
 allowHostNetwork: false
 allowHostPID: false
 allowHostIPC: false
@@ -26,7 +28,7 @@ allowHostDirVolumePlugin: false
 readOnlyRootFilesystem: false
 defaultAddCapabilities: []
 requiredDropCapabilities: [KILL, MKNOD]
-allowedCapabilities: []
+allowedCapabilities: [CHOWN]
 runAsUser: {type: RunAsAny}
 seLinuxContext: {type: MustRunAs}
 fsGroup: {type: RunAsAny}
@@ -39,7 +41,8 @@ apiVersion: security.openshift.io/v1
 kind: SecurityContextConstraints
 metadata: {name: loopkit-scand}
 allowPrivilegedContainer: false
-allowPrivilegeEscalation: true
+allowPrivilegeEscalation: false
+seccompProfiles: [runtime/default]
 allowHostNetwork: false
 allowHostPID: false
 allowHostIPC: false
@@ -48,7 +51,7 @@ allowHostDirVolumePlugin: false
 readOnlyRootFilesystem: false
 defaultAddCapabilities: []
 requiredDropCapabilities: [KILL, MKNOD]
-allowedCapabilities: [NET_RAW, NET_ADMIN]   # nmap raw-socket scans
+allowedCapabilities: [NET_RAW]   # nmap raw-socket scans
 runAsUser: {type: RunAsAny}
 seLinuxContext: {type: MustRunAs}
 fsGroup: {type: RunAsAny}

@@ -27,6 +27,18 @@ spec:
                 labelSelector: {matchLabels: {app: reconsd}}
                 topologyKey: kubernetes.io/hostname
       serviceAccountName: ${RECON_SERVICE_ACCOUNT}
+      automountServiceAccountToken: false   # loop never calls the Kubernetes API
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, seccompProfile: {type: RuntimeDefault}}
+      # The root filesystem is read-only but nuclei & co. write config and caches to $HOME: give them a
+      # writable copy of the image's home, nuclei templates (~90 MB) included.
+      initContainers:
+        - name: seed-home
+          image: ${RECON_IMAGE}
+          imagePullPolicy: ${IMAGE_PULL_POLICY}
+          command: ["cp", "-r", "/home/loop/.", "/seed/"]
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          resources: {requests: {cpu: 100m, memory: 64Mi}, limits: {cpu: 1, memory: 256Mi}}
+          volumeMounts: [{name: home, mountPath: /seed}]
       containers:
         - name: reconsd
           image: ${RECON_IMAGE}
@@ -40,6 +52,12 @@ spec:
               valueFrom: {secretKeyRef: {name: loop-tool-token, key: token}}
           ports: [{containerPort: 8080}]
           readinessProbe: {httpGet: {path: /healthz, port: 8080}}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          resources: {requests: {cpu: 200m, memory: 512Mi}, limits: {cpu: 2, memory: 2Gi}}
+          volumeMounts: [{name: home, mountPath: /home/loop}, {name: tmp, mountPath: /tmp}]
+      volumes:
+        - {name: home, emptyDir: {sizeLimit: 1Gi}}
+        - {name: tmp, emptyDir: {sizeLimit: 1Gi}}
 ---
 # Voluntary disruptions (node drain, cluster upgrade) take at most one replica down at a time.
 # maxUnavailable, not minAvailable: with a single replica a drain is still allowed.

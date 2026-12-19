@@ -8,6 +8,8 @@ spec:
     metadata: {labels: {app: loop-engine}}
     spec:
       serviceAccountName: ${SERVICE_ACCOUNT}
+      automountServiceAccountToken: false   # loop never calls the Kubernetes API
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, seccompProfile: {type: RuntimeDefault}}
       containers:
         - name: engine
           image: ${LOOPKIT_IMAGE}
@@ -23,3 +25,8 @@ spec:
               valueFrom: {secretKeyRef: {name: loop-api-auth, key: user}}
             - name: API_PASSWORD
               valueFrom: {secretKeyRef: {name: loop-api-auth, key: password}}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          resources: {requests: {cpu: 50m, memory: 128Mi}, limits: {cpu: 500m, memory: 512Mi}}
+          volumeMounts: [{name: tmp, mountPath: /tmp}]
+      volumes:
+        - {name: tmp, emptyDir: {sizeLimit: 64Mi}}

@@ -24,6 +24,16 @@ spec:
   template:
     metadata: {labels: {app: loop-postgres}}
     spec:
+      serviceAccountName: ${SERVICE_ACCOUNT}
+      automountServiceAccountToken: false
+      # The image's own postgres user: 70 in the alpine images, 999 in the Debian ones (POSTGRES_UID).
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: ${POSTGRES_UID}
+        runAsGroup: ${POSTGRES_UID}
+        fsGroup: ${POSTGRES_UID}
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile: {type: RuntimeDefault}
       containers:
         - name: postgres
           image: ${POSTGRES_IMAGE}
@@ -44,8 +54,15 @@ spec:
             periodSeconds: 20
           resources:
             requests: {cpu: 100m, memory: 256Mi}
-            limits: {memory: 1Gi}
-          volumeMounts: [{name: pgdata, mountPath: /var/lib/postgresql/data}]
+            limits: {cpu: 1, memory: 1Gi}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          volumeMounts:
+            - {name: pgdata, mountPath: /var/lib/postgresql/data}
+            - {name: run, mountPath: /var/run/postgresql}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - {name: run, emptyDir: {sizeLimit: 16Mi}}
+        - {name: tmp, emptyDir: {sizeLimit: 64Mi}}
   volumeClaimTemplates:
     - metadata: {name: pgdata}
       spec:

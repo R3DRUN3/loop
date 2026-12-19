@@ -21,6 +21,9 @@ spec:
                 labelSelector: {matchLabels: {app: graphd}}
                 topologyKey: kubernetes.io/hostname
       serviceAccountName: ${SERVICE_ACCOUNT}
+      automountServiceAccountToken: false   # loop never calls the Kubernetes API
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001, fsGroupChangePolicy: OnRootMismatch, seccompProfile: {type: RuntimeDefault}}
+      initContainers: ${GRAPHD_INIT}   # DB=sqlite: hand a volume written by older (root) versions to uid 10001
       containers:
         - name: graphd
           image: ${LOOPKIT_IMAGE}
@@ -52,9 +55,12 @@ spec:
               valueFrom: {secretKeyRef: {name: loop-api-auth, key: password}}
           ports: [{containerPort: 8080}]
           readinessProbe: {httpGet: {path: /healthz, port: 8080}}
-          volumeMounts: [{name: data, mountPath: /data}]
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          resources: {requests: {cpu: 100m, memory: 128Mi}, limits: {cpu: 1, memory: 1Gi}}
+          volumeMounts: [{name: data, mountPath: /data}, {name: tmp, mountPath: /tmp}]
       volumes:
         - {name: data, ${GRAPHD_DATA_VOLUME}}
+        - {name: tmp, emptyDir: {sizeLimit: 64Mi}}
 ---
 # Voluntary disruptions (node drain, cluster upgrade) take at most one replica down at a time.
 # maxUnavailable, not minAvailable: with a single replica a drain is still allowed.

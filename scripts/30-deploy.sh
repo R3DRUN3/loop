@@ -87,12 +87,19 @@ esac
 # Switching sqlite -> postgres starts from an empty graph (the SQLite PVC is kept, untouched).
 DB="${DB:-sqlite}"
 export POSTGRES_IMAGE="${POSTGRES_IMAGE:-postgres:17-alpine}" POSTGRES_STORAGE="${POSTGRES_STORAGE:-2Gi}"
+export POSTGRES_UID="${POSTGRES_UID:-70}"   # postgres user in POSTGRES_IMAGE: 70 = alpine, 999 = Debian
+export GRAPHD_INIT="[]"
 case "$DB" in
   sqlite)
     [ "${GRAPHD_REPLICAS:-1}" = 1 ] || echo "WARNING: DB=sqlite runs one graphd replica; GRAPHD_REPLICAS ignored." >&2
     # rollingUpdate: null clears what a previous DB=postgres deploy set (apply refuses it with Recreate).
     export GRAPHD_REPLICAS=1 GRAPHD_STRATEGY="{type: Recreate, rollingUpdate: null}"
     export GRAPHD_DATA_VOLUME="persistentVolumeClaim: {claimName: graphd-data}"
+    # graphd runs as uid 10001; older versions wrote the database as root. fsGroup doesn't fix that on
+    # hostPath-style volumes (k3d/kind/minikube), so chown it first.
+    GRAPHD_INIT_CMD='for f in /data /data/graph.db*; do [ ! -e $f ] || chown 10001:10001 $f; done'
+    GRAPHD_INIT_SEC="{runAsUser: 0, runAsNonRoot: false, allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL], add: [CHOWN]}}"
+    GRAPHD_INIT_RES="{requests: {cpu: 10m, memory: 16Mi}, limits: {cpu: 500m, memory: 64Mi}}"
     DB_MANIFESTS="19-graphd-pvc" ;;
   postgres|external)
     export GRAPHD_REPLICAS="${GRAPHD_REPLICAS:-2}"
@@ -142,12 +149,14 @@ case "$FLAVOR" in
       done
     fi
     if [ "$FLAVOR" = openshift ]; then
-      export SERVICE_ACCOUNT=loopkit SCAND_SERVICE_ACCOUNT=loopkit-scand
+      export SERVICE_ACCOUNT=loopkit RECON_SERVICE_ACCOUNT=loopkit SCAND_SERVICE_ACCOUNT=loopkit-scand
       kubectl apply -f deploy/flavors/openshift-rbac.yaml
     fi
     ;;
   *) echo "unknown FLAVOR: $FLAVOR" >&2; exit 2 ;;
 esac
+# Needs the resolved image, so it is rendered here.
+[ "$DB" != sqlite ] || export GRAPHD_INIT="[{name: own-data, image: \"$LOOPKIT_IMAGE\", imagePullPolicy: $IMAGE_PULL_POLICY, command: [sh, -ec, '$GRAPHD_INIT_CMD'], securityContext: $GRAPHD_INIT_SEC, resources: $GRAPHD_INIT_RES, volumeMounts: [{name: data, mountPath: /data}]}]"
 echo "images: $LOOPKIT_IMAGE | $SCAND_IMAGE | $RECON_IMAGE  (pull=$IMAGE_PULL_POLICY, sa=$SERVICE_ACCOUNT/$SCAND_SERVICE_ACCOUNT/$RECON_SERVICE_ACCOUNT)"
 echo "storage: DB=$DB, graphd replicas=$GRAPHD_REPLICAS, tool replicas=$TOOL_REPLICAS, web search=$WEB_SEARCH"
 
@@ -213,9 +222,10 @@ else
 fi
 
 # Parameterized manifests (image / pull policy / service account / storage) -> envsubst -> apply.
-# 28-tool-egress: the NetworkPolicy that keeps the tool pods off private ranges.
-for f in $DB_MANIFESTS 20-graphd 25-fetchd 26-scand 27-reconsd $SEARCH_MANIFESTS $REPORT_MANIFESTS 28-tool-egress 40-engine; do
-  envsubst '${LOOPKIT_IMAGE} ${SCAND_IMAGE} ${RECON_IMAGE} ${IMAGE_PULL_POLICY} ${SERVICE_ACCOUNT} ${SCAND_SERVICE_ACCOUNT} ${RECON_SERVICE_ACCOUNT} ${TASK_BUDGET_TOKENS} ${DEBOUNCE_S} ${MAX_TOOL_CALLS_PER_INTENT} ${VERIFY_FINDINGS} ${VERIFY_MAX_TOOL_CALLS} ${FETCHD_DEFAULT_MAX_BYTES} ${FETCHD_HARD_MAX_BYTES} ${GRAPHD_REPLICAS} ${GRAPHD_STRATEGY} ${GRAPHD_DATA_VOLUME} ${POSTGRES_IMAGE} ${POSTGRES_STORAGE} ${TOOL_REPLICAS} ${SEARCHD_MAX_RESULTS} ${SEARCHD_MAX_CHARS} ${SYSREPTOR_URL} ${SYSREPTOR_PROJECT_ID}' \
+# 28-tool-egress: the NetworkPolicy that keeps the tool pods off private ranges. 28-ingress: who may
+# connect to graphd and the tool pods.
+for f in $DB_MANIFESTS 20-graphd 25-fetchd 26-scand 27-reconsd $SEARCH_MANIFESTS $REPORT_MANIFESTS 28-tool-egress 28-ingress 40-engine; do
+  envsubst '${LOOPKIT_IMAGE} ${SCAND_IMAGE} ${RECON_IMAGE} ${IMAGE_PULL_POLICY} ${SERVICE_ACCOUNT} ${SCAND_SERVICE_ACCOUNT} ${RECON_SERVICE_ACCOUNT} ${TASK_BUDGET_TOKENS} ${DEBOUNCE_S} ${MAX_TOOL_CALLS_PER_INTENT} ${VERIFY_FINDINGS} ${VERIFY_MAX_TOOL_CALLS} ${FETCHD_DEFAULT_MAX_BYTES} ${FETCHD_HARD_MAX_BYTES} ${GRAPHD_REPLICAS} ${GRAPHD_STRATEGY} ${GRAPHD_DATA_VOLUME} ${GRAPHD_INIT} ${POSTGRES_IMAGE} ${POSTGRES_UID} ${POSTGRES_STORAGE} ${TOOL_REPLICAS} ${SEARCHD_MAX_RESULTS} ${SEARCHD_MAX_CHARS} ${SYSREPTOR_URL} ${SYSREPTOR_PROJECT_ID}' \
     < "deploy/$f.yaml" | kubectl apply -f -
 done
 # graphd blocks on the database at startup: let the bundled Postgres come up first.

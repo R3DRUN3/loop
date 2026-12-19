@@ -134,6 +134,18 @@ version, so the planner cannot wake itself into a runaway loop.
 - Credentials for any tool (cloud, registries, API keys) belong in Kubernetes Secrets mounted into
   the tool pod, never in prompts or the graph.
 
+## Pod hardening
+
+- graphd, the engine, the tool servers and the bundled Postgres run as non-root. The exception is
+  `scand`: nmap needs uid 0 to open raw sockets, so it is root with only `NET_RAW`. With `DB=sqlite`, a
+  short init container also runs as root with only `CHOWN`, to take over databases written by older
+  versions.
+- All of them have a read-only root filesystem, no other capabilities, no privilege escalation, the
+  runtime's default seccomp profile, CPU and memory limits, and no Kubernetes API token.
+- `deploy/28-ingress.yaml` limits who can connect to them. All agents in the cluster share the
+  substrate's egress gateway, so the policy can't tell loop's agents from others: leases still guard
+  writes and tools.
+
 ## Secrets handling
 
 - The model API key lives in a Kubernetes Secret (`scripts/20-model.sh`) and in your local `.env`,
@@ -154,7 +166,8 @@ version, so the planner cannot wake itself into a runaway loop.
   empty `API_PASSWORD` disables the check (dev only) and graphd logs a warning. Basic auth sends the
   credential base64-encoded, not encrypted, so expose the API only over TLS (an Ingress/gateway that
   terminates TLS); in-cluster the Service stays plain HTTP. `/mcp` (the agent MCP channel) is not
-  Basic-auth'd (its writes are lease-gated) so keep it cluster-internal, as with kagent A2A.
+  Basic-auth'd (its writes are lease-gated) and only reachable from the sources in
+  `deploy/28-ingress.yaml`, so keep it cluster-internal, as with kagent A2A.
 - **The sandbox is kagent's.** loop depends on the Agent Substrate actually sandboxing workers;
   verify the substrate is healthy on your platform ([deployment.md](deployment.md)).
 

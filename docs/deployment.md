@@ -64,7 +64,7 @@ patches:
 | `kind` | `kind load docker-image` | normal cluster DNS |
 | `minikube` | `minikube image load` | normal cluster DNS |
 | `cloud` | release images pulled from ghcr.io | EKS / AKS / GKE / upstream |
-| `openshift` | release images pulled from ghcr.io | installs SCCs so `scand` may use `NET_RAW`/`NET_ADMIN` |
+| `openshift` | release images pulled from ghcr.io | installs SCCs so `scand` may use `NET_RAW` |
 
 What `30-deploy.sh` parameterizes via `envsubst`: `$LOOPKIT_IMAGE`, `$SCAND_IMAGE`, `$RECON_IMAGE`,
 `imagePullPolicy`, and the service accounts. Overlays in `deploy/flavors/` (`k3d-dns-patch.yaml`,
@@ -130,6 +130,11 @@ PVC is kept untouched, so switching back to `sqlite` finds the old graph again.
 - **OpenShift:** the shipped SCCs cover loop's pods; the substrate components may need their own.
 - **Restricted egress:** fetchd/scand/reconsd reach the internet via normal pod egress. If your
   cluster blocks pod egress or DNS, grant it to those pods: they're the only web-facing ones.
+- **Incoming traffic:** `28-ingress.yaml` lets only the agents (through the substrate's egress gateway),
+  kagent's controller and loop's own pods connect to graphd and the tool pods. `kubectl port-forward`
+  still works. To put an Ingress or gateway in front of graphd, add it to `loop-graphd-ingress`.
+- **Resource limits:** every pod has CPU and memory limits in its manifest. If `reconsd` or `scand` is
+  `OOMKilled` on large scans, raise them in `deploy/27-reconsd.yaml` / `deploy/26-scand.yaml`.
 - **NetworkPolicy:** `28-tool-egress.yaml` limits the tool pods to graphd, cluster DNS (kube-system
   `k8s-app: kube-dns`, or `openshift-dns`) and public IPv4. If your CNI doesn't enforce
   NetworkPolicy, only the app-level guard applies. A node-local DNS cache on `169.254.x` (e.g. GKE

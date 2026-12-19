@@ -14,7 +14,7 @@ spec:
     metadata: {labels: {app: scand, loop-role: tool}}   # loop-role: tool -> 28-tool-egress.yaml
     spec:
       # Normal cluster DNS. (k3d-on-Tailscale patch applied by scripts/30-deploy.sh for FLAVOR=k3d.)
-      # On OpenShift, SERVICE_ACCOUNT is bound to an SCC that permits NET_RAW/NET_ADMIN.
+      # On OpenShift, SERVICE_ACCOUNT is bound to an SCC that permits NET_RAW.
       # A stopping pod finishes its in-flight calls first (uvicorn drains on SIGTERM). Above the
       # 360s kagent MCP timeout below, so no nmap scan is cut off by a rollout.
       terminationGracePeriodSeconds: 390
@@ -27,6 +27,10 @@ spec:
                 labelSelector: {matchLabels: {app: scand}}
                 topologyKey: kubernetes.io/hostname
       serviceAccountName: ${SCAND_SERVICE_ACCOUNT}
+      automountServiceAccountToken: false   # loop never calls the Kubernetes API
+      # Root, unlike the other pods: nmap only opens raw sockets (SYN/UDP/OS scans) as uid 0. It is root
+      # with a single capability, NET_RAW.
+      securityContext: {seccompProfile: {type: RuntimeDefault}}
       containers:
         - name: scand
           image: ${SCAND_IMAGE}
@@ -41,8 +45,13 @@ spec:
           ports: [{containerPort: 8080}]
           readinessProbe: {httpGet: {path: /healthz, port: 8080}}
           securityContext:
-            capabilities:
-              add: ["NET_RAW", "NET_ADMIN"]   # SYN/UDP/OS-detection need raw sockets
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL], add: [NET_RAW]}   # SYN/UDP/OS-detection need raw sockets
+          resources: {requests: {cpu: 100m, memory: 128Mi}, limits: {cpu: 2, memory: 1Gi}}
+          volumeMounts: [{name: tmp, mountPath: /tmp}]
+      volumes:
+        - {name: tmp, emptyDir: {sizeLimit: 64Mi}}
 ---
 # Voluntary disruptions (node drain, cluster upgrade) take at most one replica down at a time.
 # maxUnavailable, not minAvailable: with a single replica a drain is still allowed.

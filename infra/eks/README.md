@@ -175,7 +175,8 @@ kubectl -n kagent port-forward svc/kagent-ui 8081:8080
 Both the UI and the task API reach the cluster through `kubectl` → tailnet → private endpoint;
 nothing is published to the internet. For stable tailnet hostnames instead of a laptop-local
 port-forward, install the Tailscale Kubernetes operator and expose the `graphd` / `kagent-ui`
-Services with `loadBalancerClass: tailscale` (optional; not needed for a test).
+Services with `loadBalancerClass: tailscale` (optional; not needed for a test). For `graphd`, also allow the
+operator's proxy pods in `deploy/28-ingress.yaml`.
 
 ## Verify it is really air-gapped
 

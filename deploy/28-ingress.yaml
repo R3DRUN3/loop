@@ -1,0 +1,46 @@
+# Who may open connections TO loop's pods (28-tool-egress.yaml covers what the tool pods may reach).
+# graphd's /mcp has no login (its writes are lease-gated) and neither do the tool servers, so only the
+# callers below get in; every other pod in the cluster is refused.
+#
+#   agents            their sandboxes can only send traffic to the substrate's egress gateway
+#                     (ate-system, app=atenet-egress), which opens the connection for them
+#   kagent-controller discovers the tools behind each RemoteMCPServer
+#   loop-engine, tool pods   graphd only: REST API, lease checks, output recording
+#
+# `kubectl port-forward` and kubelet probes keep working. An Ingress/gateway in front of graphd needs
+# its own `from` entry in loop-graphd-ingress. Same CNI requirement as 28-tool-egress.yaml.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: loop-graphd-ingress, namespace: kagent}
+spec:
+  podSelector: {matchLabels: {app: graphd}}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector: {matchLabels: {app: loop-engine}}
+        - podSelector: {matchLabels: {loop-role: tool}}
+        - podSelector: {matchLabels: {app.kubernetes.io/name: kagent, app.kubernetes.io/component: controller}}
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: ate-system}}
+          podSelector: {matchLabels: {app: atenet-egress}}
+      ports: [{protocol: TCP, port: 8080}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: loop-tools-ingress, namespace: kagent}
+spec:
+  podSelector: {matchLabels: {loop-role: tool}}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector: {matchLabels: {app.kubernetes.io/name: kagent, app.kubernetes.io/component: controller}}
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: ate-system}}
+          podSelector: {matchLabels: {app: atenet-egress}}
+      ports: [{protocol: TCP, port: 8080}]
+---
+# The engine only makes outbound calls: nothing may connect to it.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: loop-engine-ingress, namespace: kagent}
+spec:
+  podSelector: {matchLabels: {app: loop-engine}}
+  policyTypes: [Ingress]

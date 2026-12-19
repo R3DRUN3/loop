@@ -15,7 +15,7 @@ RUN mkdir -p /out \
 
 FROM python:3.13-slim
 WORKDIR /srv
-ENV HOME=/root PYTHONUNBUFFERED=1
+ENV PYTHONUNBUFFERED=1
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
  && rm -rf /var/lib/apt/lists/*
 # Content-discovery wordlists for ffuf, baked at a fixed path (reconsd._WORDLISTS). SecLists over
@@ -38,6 +38,10 @@ RUN pip install --no-cache-dir -r requirements.txt wafw00f==2.4.2
 # Copy the ProjectDiscovery binaries AFTER pip: the Python `httpx` package installs its own
 # /usr/local/bin/httpx console-script, which would otherwise shadow PD's httpx binary.
 COPY --from=build /out/subfinder /out/httpx /out/katana /out/nuclei /out/ffuf /usr/local/bin/
+# Run unprivileged. The tools keep config, caches and the nuclei templates in $HOME.
+RUN useradd -u 10001 -m -d /home/loop loop
+ENV HOME=/home/loop
+USER 10001:10001
 # Bake the nuclei templates into the image (needs network during build). Do NOT pass
 # -disable-update-check here: it suppresses the template-version resolution that -update-templates
 # needs, leaving the store empty. reconsd also re-checks and fetches at startup as a safety net.

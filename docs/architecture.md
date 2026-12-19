@@ -16,6 +16,7 @@ flows through one shared graph. An event-driven engine ties them together and kn
 | `fetchd` / `scand` / `reconsd` | Deployments + Services + `RemoteMCPServer` | MCP tool servers running **outside** the sandbox (see [tools.md](tools.md)). External targets only. |
 | `searchd` (optional) | Deployment + Service + `RemoteMCPServer` | Tavily web search for the worker's research (CVEs, advisories), only with `WEB_SEARCH=tavily`. Never evidence. |
 | `28-tool-egress` | NetworkPolicy | Denies the tool pods egress to private ranges (the network half of the external-only rule). |
+| `28-ingress` | NetworkPolicies | Only the agents, kagent's controller and loop's own pods may connect to `graphd` and the tool pods. |
 
 The LLM is a kagent `ModelConfig` (`deploy/10-model.yaml`), referenced by both agent templates so
 the model is swappable without code changes.

@@ -87,7 +87,8 @@ Notes:
 
 ## scand: network scanning (nmap)
 
-`app/loopkit/scand.py`, `deploy/26-scand.yaml`. Adds `NET_RAW`/`NET_ADMIN` for SYN/UDP/OS-detection.
+`app/loopkit/scand.py`, `deploy/26-scand.yaml`. Runs as root with one capability,
+`NET_RAW`, for SYN/UDP/OS-detection.
 
 - `port_scan(target, ports, scan_type)`: `scan_type` ∈ connect | syn | udp | ping | version.
 - `run_nmap(args)`: raw nmap arg string, tokenized with `shlex` and executed via argv (no shell).
