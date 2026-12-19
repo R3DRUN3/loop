@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install kagent 1.0.2 (CRDs, Agent Substrate, PodCert, dev Postgres, controller)
+# Install kagent 1.1.0 (CRDs, Agent Substrate, PodCert, dev Postgres, controller)
 # with the MINIMAL profile: none of the demo agents (k8s, helm, istio, cilium,
 # argo, kgateway, observability, promql) and none of the bundled MCP tool
 # servers (kagent-tool-server, grafana-mcp). Loop ships its own agents and tools,

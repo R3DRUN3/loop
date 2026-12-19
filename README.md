@@ -36,7 +36,7 @@ untrusted data.
 
 > [!WARNING]  
 > Loop is currently in the early stages of development.  
-> Its functionality has been tested end-to-end on a local k3s v1.37 + kagent 1.0.2 cluster, as well as on an [eks cluster](./infra/eks/).    
+> Its functionality has been tested end-to-end on a local k3s v1.37 + kagent 1.1.0 cluster, as well as on an [eks cluster](./infra/eks/).    
 > However, the software may still contain bugs, and the architecture might be subjected to change as development progresses.   
 > See [docs/status.md](docs/status.md) for exactly what is and isn't proven.
 
@@ -301,13 +301,5 @@ loop is not a single-purpose tool. Some things it already does or is built to do
 | [Extending loop](docs/extending.md) | Retarget to a new domain; add tool servers; swap models |
 | [Status & limitations](docs/status.md) | What is verified, what isn't, known constraints |
 
-## Repository layout
 
-```
-app/loopkit/     graphd, engine, agents' MCP tool servers (fetchd/scand/reconsd), store, a2a client
-deploy/          numbered manifests (10 model → 40 engine) + flavors/ overlays
-scripts/         00-cluster · 10-kagent · 20-model · 30-deploy · run-task
-tests/           e2e.py (graph + engine against a fake kagent), fake_kagent.py
-docs/            architecture and technical docs
-```
 

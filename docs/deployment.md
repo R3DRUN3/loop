@@ -123,7 +123,7 @@ PVC is kept untouched, so switching back to `sqlite` finds the old graph again.
   fetchd, scand, reconsd, engine, agents) are portable, but whether kagent's gVisor actors come up
   depends on the node. Nested gVisor on kind/minikube/k3d isn't guaranteed; managed nodes
   (EKS/AKS/GKE) and OpenShift may need node-level settings. Verified working on **k3s v1.37.3 +
-  kagent 1.0.2** (with the tmpfs fix). If agents stay `Pending`/`Ready=False`, that's the substrate
+  kagent 1.1.0** (with the tmpfs fix). If agents stay `Pending`/`Ready=False`, that's the substrate
   check `kubectl -n kagent get agents` and the atelet logs, not loop's pods.
 - **StorageClass:** graphd's PVC (`DB=sqlite`) and the bundled Postgres (`DB=postgres`) need a
   default StorageClass (most flavors have one; bare upstream may not).
