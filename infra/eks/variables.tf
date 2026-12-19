@@ -5,7 +5,7 @@ variable "region" {
 }
 
 variable "name" {
-  description = "Cluster name; also prefixes the VPC, router and ECR repos."
+  description = "Cluster name; also prefixes the VPC and router."
   type        = string
   default     = "loop"
 }
@@ -44,12 +44,6 @@ variable "node_disk_gib" {
   description = "Root EBS size per node. The substrate caches images and golden snapshots under /var/lib/ate."
   type        = number
   default     = 60
-}
-
-variable "create_ecr" {
-  description = "Create private ECR repos for loopkit/scand/reconsd (IMAGE_REGISTRY for 30-deploy.sh cloud)."
-  type        = bool
-  default     = true
 }
 
 variable "tailscale_auth_key" {

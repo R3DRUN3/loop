@@ -1,24 +1,62 @@
 name: release
 
 # Fires when a version tag (v*, e.g. v0.1.0) is pushed. It first runs the full offline
-# e2e suite (by reusing e2e.yml) and only creates the GitHub Release if that suite passes,
-# so no release is ever cut from a tree that fails its tests.
+# e2e suite (by reusing e2e.yml), then builds loop's images and pushes them to
+# ghcr.io/<owner>/{loopkit,scand,reconsd}:<tag>, and only then creates the GitHub Release. So no
+# release is ever cut from a tree that fails its tests, and every release has its images
+# (scripts/30-deploy.sh cloud|openshift deploys them).
 on:
   push:
     tags:
       - 'v*'
 
 permissions:
-  contents: write   # required for the release job to create a GitHub Release
+  contents: read    # jobs that need more ask for it below
 
 jobs:
   # Reuse the exact same offline suite the branch/PR CI runs, pinned to the tagged commit.
   test:
     uses: ./.github/workflows/e2e.yml
 
-  release:
-    needs: test     # gate: only release when the e2e suite succeeds
+  images:
+    needs: test     # gate: never publish images from a tree that fails its tests
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write   # push to ghcr.io
+    strategy:
+      matrix:
+        include:
+          - {name: loopkit, dockerfile: Dockerfile}
+          - {name: scand,   dockerfile: deploy/scand.Dockerfile}
+          - {name: reconsd, dockerfile: deploy/recon.Dockerfile}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Log in to ghcr.io
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+      - name: Build and push
+        env:
+          NAME: ${{ matrix.name }}
+          DOCKERFILE: ${{ matrix.dockerfile }}
+        # Image names must be lowercase, the owner's login may not be (,, lowercases it).
+        # The source label links the package to this repository.
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/$NAME:$GITHUB_REF_NAME"
+          docker build -t "$image" -f "$DOCKERFILE" \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.version=$GITHUB_REF_NAME" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" .
+          docker push "$image"
+
+  release:
+    needs: images   # gate: only release when the tests passed and every image is published
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # create the GitHub Release
     steps:
       - uses: actions/checkout@v4
         with:

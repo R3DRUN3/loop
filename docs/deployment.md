@@ -63,8 +63,8 @@ patches:
 | `k3d` (default) | `k3d image import` | public-DNS patch for fetchd/scand/reconsd (k3d-on-Tailscale CoreDNS quirk) |
 | `kind` | `kind load docker-image` | normal cluster DNS |
 | `minikube` | `minikube image load` | normal cluster DNS |
-| `cloud` | `docker push $IMAGE_REGISTRY` | EKS / AKS / GKE / upstream |
-| `openshift` | `docker push $IMAGE_REGISTRY` | installs SCCs so `scand` may use `NET_RAW`/`NET_ADMIN` |
+| `cloud` | release images pulled from ghcr.io | EKS / AKS / GKE / upstream |
+| `openshift` | release images pulled from ghcr.io | installs SCCs so `scand` may use `NET_RAW`/`NET_ADMIN` |
 
 What `30-deploy.sh` parameterizes via `envsubst`: `$LOOPKIT_IMAGE`, `$SCAND_IMAGE`, `$RECON_IMAGE`,
 `imagePullPolicy`, and the service accounts. Overlays in `deploy/flavors/` (`k3d-dns-patch.yaml`,
@@ -75,9 +75,28 @@ What `30-deploy.sh` parameterizes via `envsubst`: `$LOOPKIT_IMAGE`, `$SCAND_IMAG
 Skip `00-cluster.sh`. On a cluster that already has kagent installed (k8s >= 1.37):
 
 ```bash
-IMAGE_REGISTRY=ghcr.io/you scripts/20-model.sh
-IMAGE_REGISTRY=ghcr.io/you scripts/30-deploy.sh cloud     # or: openshift / kind / minikube
+git checkout v0.7.0                  # the release to deploy, so manifests and images match
+scripts/20-model.sh
+scripts/30-deploy.sh cloud           # or: openshift
 ```
+
+### Release images
+
+Pushing a `v*` tag runs `.github/workflows/release.yml`: e2e suite, then build and push, then the GitHub
+Release. Each release publishes (linux/amd64):
+
+- `ghcr.io/r3drun3/loopkit:<release>` (graphd, engine, fetchd, searchd, sysreptord)
+- `ghcr.io/r3drun3/scand:<release>`
+- `ghcr.io/r3drun3/reconsd:<release>`
+
+`cloud` and `openshift` deploy these and build nothing. The release is the second argument
+(`scripts/30-deploy.sh cloud v0.7.0`), else `LOOP_RELEASE`, else the latest release tag in your
+checkout. The script warns if the checkout is not at that tag, and stops before touching the cluster if
+an image can't be read (checked only when `docker` is installed). Releases up to v0.6.0 have no published
+images.
+
+To run unreleased code, set `IMAGE_REGISTRY` in `.env` (and `docker login` to it): the script then
+builds the images, pushes them there as `$IMAGE_TAG` and deploys those instead.
 
 ## Storage: SQLite or Postgres
 

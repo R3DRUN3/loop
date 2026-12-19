@@ -96,7 +96,7 @@ resource "aws_iam_role_policy_attachment" "node" {
   for_each = toset([
     "arn:aws:iam::aws:policy/AmazonEKSWorkerNodePolicy",
     "arn:aws:iam::aws:policy/AmazonEKS_CNI_Policy",
-    "arn:aws:iam::aws:policy/AmazonEC2ContainerRegistryReadOnly",
+    "arn:aws:iam::aws:policy/AmazonEC2ContainerRegistryReadOnly", # EKS add-on images live in AWS-owned ECR
     # Nodes reach SSM through the NAT: a shell without SSH or a public IP.
     "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore",
   ])

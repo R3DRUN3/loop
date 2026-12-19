@@ -271,8 +271,8 @@ Only `scripts/00-cluster.sh` is k3d-specific. Everything loop ships is flavor-ne
 | `k3d` (default) | `k3d image import` |
 | `kind` | `kind load docker-image` |
 | `minikube` | `minikube image load` |
-| `cloud` (EKS/AKS/GKE/upstream) | `docker push $IMAGE_REGISTRY` |
-| `openshift` | `docker push $IMAGE_REGISTRY` + SCCs |
+| `cloud` (EKS/AKS/GKE/upstream) | release images from `ghcr.io/r3drun3` |
+| `openshift` | release images from `ghcr.io/r3drun3` + SCCs |
 
 Bring your own cluster (k8s >= 1.37 with kagent installed), then run `20`/`30` against it. See
 [docs/deployment.md](docs/deployment.md) for the full matrix and the honest portability caveats.

@@ -8,7 +8,6 @@ node_capacity_type  = "ON_DEMAND" # or "SPOT"
 node_count          = 2
 node_disk_gib       = 60
 
-create_ecr         = true
 tailscale_hostname = "loop-eks-router"
 
 # Do NOT put the auth key here. From the shell:

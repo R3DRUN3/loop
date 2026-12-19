@@ -30,7 +30,7 @@ The cluster **reaches the internet, but the internet cannot reach it**:
 | Nodes | 1 managed node group, **2 × t3.xlarge** AL2023, 60 GiB gp3, SSM-enabled (no SSH) |
 | Add-ons | VPC CNI (NetworkPolicy on), kube-proxy, CoreDNS, EKS Pod Identity, EBS CSI (default gp3 SC) |
 | Access | **t4g.small** Tailscale subnet router (egress-only SG), VPC route advertised to the tailnet |
-| Registry | 3 private ECR repos: `loopkit`, `scand`, `reconsd` |
+| Images | none hosted here: nodes pull loop's release images from `ghcr.io/r3drun3` through the NAT gateway |
 
 **Pinned:** AWS provider `~> 6.75`, `terraform-aws-modules/vpc` `~> 6.9`. The EKS cluster is built
 from **plain resources, not** `terraform-aws-modules/eks`: that module always calls `iam:GetRole`
@@ -99,7 +99,7 @@ Terraform talks only to AWS APIs, so this works before Tailscale is up, and the 
 succeeds even though the cluster is private. The auth key is required on every `plan`/`apply`/
 `destroy`; keep it exported.
 
-When it finishes, note the outputs (`cluster_endpoint`, `image_registry`, `kubeconfig_command`).
+When it finishes, note the outputs (`cluster_endpoint`, `kubeconfig_command`).
 
 ## Step 3: Join the tailnet and reach the API
 
@@ -127,17 +127,12 @@ offering `10.60.0.0/16`, and re-run the `--accept-routes` line.
 ```bash
 cd ../..                          # repo root
 
-# log in to ECR (token lasts 12h)
-aws ecr get-login-password --region eu-north-1 \
-  | docker login --username AWS --password-stdin "$(terraform -chdir=infra/eks output -raw image_registry)"
-
 # in .env set:
-#   IMAGE_REGISTRY=<the image_registry output, e.g. <acct>.dkr.ecr.eu-north-1.amazonaws.com>
 #   FOUNDRY_*     (endpoint / deployment / api version / api key) —> same as local
 
 scripts/10-kagent.sh              # install kagent (minimal profile) on the cluster
 scripts/20-model.sh               # apply the ModelConfig + API-key secret
-scripts/30-deploy.sh cloud        # build, push to ECR, deploy loop
+scripts/30-deploy.sh cloud        # deploy the latest release's images from ghcr.io
 
 kubectl -n kagent get agents      # loop-planner / loop-worker should be READY=True
 ```
@@ -207,8 +202,7 @@ terraform destroy        # needs TF_VAR_tailscale_auth_key exported, like apply
 ```
 
 Then remove the `loop-eks-router` machine from the
-[Tailscale admin console](https://login.tailscale.com/admin/machines). ECR repos are created with
-`force_delete`, so `destroy` removes them even with images inside.
+[Tailscale admin console](https://login.tailscale.com/admin/machines).
 
 ## Cost (rough, on-demand)
 
@@ -224,7 +218,6 @@ variables.tf             all inputs (region, sizes, router type, tailscale vars)
 vpc.tf                   VPC module: egress-only network
 eks.tf                   cluster, node group, add-ons, IAM roles (plain resources)
 tailscale.tf             subnet router: instance, egress-only SG, SSM-stored auth key, user_data
-ecr.tf                   loopkit / scand / reconsd repos
-outputs.tf               endpoint, image_registry, kubeconfig + ecr login commands
+outputs.tf               endpoint, VPC CIDR, kubeconfig command, router instance id
 terraform.tfvars.example copy to terraform.tfvars to override defaults
 ```
