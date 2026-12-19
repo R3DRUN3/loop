@@ -25,6 +25,7 @@ jobs:
       contents: read
       packages: write   # push to ghcr.io
     strategy:
+      fail-fast: false   # one failed push must not cancel the other images
       matrix:
         include:
           - {name: loopkit, dockerfile: Dockerfile}
@@ -44,13 +45,20 @@ jobs:
           DOCKERFILE: ${{ matrix.dockerfile }}
         # Image names must be lowercase, the owner's login may not be (,, lowercases it).
         # The source label links the package to this repository.
+        # ghcr can deny a push that comes right after the one that created the package. So push one
+        # manifest (--provenance=false: no attestation, hence no separate image index) and retry.
         run: |
           image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/$NAME:$GITHUB_REF_NAME"
-          docker build -t "$image" -f "$DOCKERFILE" \
+          docker build --provenance=false -t "$image" -f "$DOCKERFILE" \
             --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             --label "org.opencontainers.image.version=$GITHUB_REF_NAME" \
             --label "org.opencontainers.image.revision=$GITHUB_SHA" .
-          docker push "$image"
+          for wait in 10 20 40 0; do
+            if docker push "$image"; then exit 0; fi
+            echo "push failed; waiting ${wait}s" >&2
+            sleep "$wait"
+          done
+          exit 1
 
   release:
     needs: images   # gate: only release when the tests passed and every image is published
