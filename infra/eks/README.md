@@ -82,6 +82,8 @@ no console click.
 ```bash
 cd infra/eks
 
+aws sts get-caller-identity   # must print the account you want to deploy to
+
 # defaults (eu-north-1, 10.60.0.0/16, 2× t3.xlarge, t4g.small router) are fine as-is;
 # copy the example only if you want to override something:
 cp terraform.tfvars.example terraform.tfvars   # optional
@@ -119,6 +121,9 @@ aws eks update-kubeconfig --region eu-north-1 --name loop
 kubectl get nodes -o wide        # 2 nodes, Ready, 10.60.x.x internal IPs, no external IP
 ```
 
+`update-kubeconfig` also makes this cluster the current `kubectl` context, which is what the scripts in
+the next step deploy to.
+
 If kubectl hangs, the route is not being accepted: check `tailscale status` shows the router
 offering `10.60.0.0/16`, and re-run the `--accept-routes` line.
 
@@ -126,16 +131,22 @@ offering `10.60.0.0/16`, and re-run the `--accept-routes` line.
 
 ```bash
 cd ../..                          # repo root
+kubectl config current-context    # must be the EKS cluster (arn:aws:eks:...:cluster/loop), not k3d
 
-# in .env set:
-#   FOUNDRY_*     (endpoint / deployment / api version / api key) —> same as local
+# in .env:
+#   FOUNDRY_*        endpoint / deployment / model / api version / api key: same as local
+#   IMAGE_REGISTRY   leave unset (setting it builds and pushes your own images instead)
+# FLAVOR can stay k3d: the `cloud` argument below overrides it.
 
 scripts/10-kagent.sh              # install kagent (minimal profile) on the cluster
 scripts/20-model.sh               # apply the ModelConfig + API-key secret
-scripts/30-deploy.sh cloud        # deploy the latest release's images from ghcr.io
+scripts/30-deploy.sh cloud        # deploy the latest release's images from ghcr.io (or: cloud v0.6.2)
 
-kubectl -n kagent get agents      # loop-planner / loop-worker should be READY=True
+kubectl -n kagent get agents      # loop-planner / loop-worker / loop-verifier should be READY=True
+kubectl -n kagent get deploy -o wide   # loop's images should be ghcr.io/r3drun3/...:<release>
 ```
+
+The images are public, so no registry login or pull secret is needed. Releases before v0.6.2 have none.
 
 **Skip `scripts/00-cluster.sh`** —> it is k3d-only. The k3d tmpfs workaround for `/var/lib/ate` is
 not needed here: AL2023 nodes have a real (xfs) root where `mknod` works, so the gVisor substrate
@@ -196,9 +207,25 @@ kubectl run egress-test --image=busybox --restart=Never --rm -it -- wget -qO- ht
 
 ## Tear down
 
+First delete the volumes Kubernetes created (graphd or Postgres, and kagent's own database). Terraform
+doesn't know about them, so `destroy` alone would leave the EBS disks behind, still billed. **This
+deletes all findings**: save the reports you need first.
+
 ```bash
+kubectl config current-context                        # must be the EKS cluster, not k3d
+for ns in kagent ate-system; do
+  kubectl -n "$ns" delete deploy,statefulset --all    # pods must be gone before their volumes can go
+  kubectl -n "$ns" delete pvc --all
+done
+kubectl get pv                                        # wait until this is empty
+
 cd infra/eks
 terraform destroy        # needs TF_VAR_tailscale_auth_key exported, like apply
+
+# should print nothing; anything listed is a leftover disk to check and delete by hand
+aws ec2 describe-volumes --region eu-north-1 --output text \
+  --filters Name=status,Values=available Name=tag-key,Values=kubernetes.io/created-for/pvc/name \
+  --query 'Volumes[].[VolumeId,Size,CreateTime]'
 ```
 
 Then remove the `loop-eks-router` machine from the

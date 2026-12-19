@@ -92,7 +92,7 @@ Release. Each release publishes (linux/amd64):
 `cloud` and `openshift` deploy these and build nothing. The release is the second argument
 (`scripts/30-deploy.sh cloud v0.7.0`), else `LOOP_RELEASE`, else the latest release tag in your
 checkout. The script warns if the checkout is not at that tag, and stops before touching the cluster if
-an image can't be read (checked only when `docker` is installed). Releases up to v0.6.0 have no published
+an image can't be read (checked only when `docker` is installed). Releases before v0.6.2 have no published
 images.
 
 To run unreleased code, set `IMAGE_REGISTRY` in `.env` (and `docker login` to it): the script then
