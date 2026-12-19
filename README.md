@@ -1,6 +1,6 @@
 # loop
 
-<img src="media/logo.png" width="300" alt="loop logo">   
+<img src="media/loop_logo.png" width="330" alt="loop logo">   
 
 <br/>
 
