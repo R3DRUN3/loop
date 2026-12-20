@@ -34,11 +34,11 @@ agents that touch the outside world run sandboxed, and anything they read back i
 untrusted data.  
 
 
-> [!WARNING]  
-> Loop is currently in the early stages of development.  
-> Its functionality has been tested end-to-end on a local k3s v1.37 + kagent 1.1.0 cluster, as well as on an [eks cluster](./infra/eks/).    
+> [!CAUTION]  
+> **Use only against authorised targets**.   
+> Loop has been tested end-to-end on a local k3s v1.37 + kagent 1.1.0 cluster, as well as on an [eks cluster](./infra/eks/).    
 > However, the software may still contain bugs, and the architecture might be subjected to change as development progresses.   
-> See [docs/status.md](docs/status.md) for exactly what is and isn't proven.
+> See [docs/status.md](docs/status.md) for exactly what is and isn't proven.  
 
 
 ---
