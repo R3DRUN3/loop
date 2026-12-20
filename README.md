@@ -54,8 +54,9 @@ untrusted data.
   new problem you swap only the **worker's tools and prompt**. The shipped worker does authorized
   external security assessment and web recon; the same loop fits any "investigate a space and
   report what matters" task.
-- **Model-agnostic.** The LLM is a kagent `ModelConfig`. Point it at Azure AI Foundry (default), OpenAI,
-  Anthropic, or a local model without touching code.  
+- **Model-agnostic.** The LLM is a kagent `ModelConfig`, picked by `MODEL_PROVIDER` in `.env`. Point it
+  at Azure AI Foundry (default), OpenRouter (one key, dozens of models), OpenAI, Anthropic, or a local
+  model without touching code.  
 - **Safe by construction.** Least-privilege planner/worker split, lease-guarded writes,
   evidence-required findings, gVisor-sandboxed workers, and tools that only reach **external**
   targets (never the cluster loop runs in). See [docs/security.md](docs/security.md).

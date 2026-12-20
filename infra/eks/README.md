@@ -44,7 +44,7 @@ on the caller, which some restricted SSO permission sets explicitly deny.
   deny) **will not work** —> the apply fails creating the cluster/node roles. Use an account/role
   with IAM rights.
 - A Tailscale account (tailnet) you administer.
-- An Azure AI Foundry (DeepSeek) model, or another provider wired into `deploy/10-model.yaml`.
+- An Azure AI Foundry (DeepSeek) model, or another provider selected via `MODEL_PROVIDER` (see `deploy/providers/`).
 
 ---
 

@@ -1,0 +1,18 @@
+# Rendered by scripts/20-model.sh (envsubst) when MODEL_PROVIDER=openrouter.
+# Edit the OPENROUTER_* values in .env; never commit the key.
+# OpenRouter is OpenAI-API-compatible, so it uses kagent's generic OpenAI provider.
+# OPENROUTER_MODEL (set in .env) is an OpenRouter model slug, e.g. deepseek/deepseek-chat,
+# anthropic/claude-sonnet-4, openai/gpt-4o or google/gemini-2.0-flash.
+apiVersion: api.kagent.dev/v1alpha3
+kind: ModelConfig
+metadata:
+  name: loop-model
+  namespace: kagent
+spec:
+  provider: OpenAI
+  model: ${OPENROUTER_MODEL}
+  apiKeySecret: loop-model-api-key
+  apiKeySecretKey: api-key
+  openAI:
+    # lowercase 'baseUrl' is mandatory: the CRD prunes an unknown 'baseURL' silently.
+    baseUrl: ${OPENROUTER_BASE_URL}

@@ -8,7 +8,7 @@ are identical on every Kubernetes flavor.
 - `docker`, `kubectl`, `envsubst` (from gettext).
 - Local only: `k3d` and the `kagent` CLI.
 - A model: an Azure AI Foundry (DeepSeek) deployment by default; set `FOUNDRY_*` in `.env`, or point
-  `deploy/10-model.yaml` at another provider.
+  the `deploy/providers/*.yaml` manifests at another provider.
 - Kubernetes **>= 1.37** (kagent 1.0 needs `PodCertificateRequest` / `ClusterTrustBundle` GA).
 
 ## The scripts

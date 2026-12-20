@@ -9,7 +9,7 @@
 # cloud/openshift build nothing: they deploy the release images CI published to ghcr.io. To run your
 # own build there instead, set IMAGE_REGISTRY: the images are then built, pushed to it as $IMAGE_TAG
 # and deployed. OpenShift also installs the SCCs scand needs.
-# Prereq for every flavor: a cluster that already has kagent installed with the foundry-deepseek
+# Prereq for every flavor: a cluster that already has kagent installed with the loop-model
 # ModelConfig (scripts 00/10 are k3d-local bootstrap; 20-model.sh applies the model).
 set -euo pipefail; cd "$(dirname "$0")/.."; set -a; . ./.env; set +a
 

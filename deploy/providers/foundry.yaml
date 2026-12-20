@@ -1,13 +1,15 @@
-# Rendered by scripts/20-model.sh (envsubst). Edit the FOUNDRY_* values in .env, never commit the key.
+# Rendered by scripts/20-model.sh (envsubst) when MODEL_PROVIDER=foundry (the default).
+# Edit the FOUNDRY_* values in .env; never commit the key.
+# Azure AI Foundry (DeepSeek and other Foundry deployments).
 apiVersion: api.kagent.dev/v1alpha3
 kind: ModelConfig
 metadata:
-  name: foundry-deepseek
+  name: loop-model
   namespace: kagent
 spec:
   provider: Foundry
   model: ${FOUNDRY_MODEL}
-  apiKeySecret: foundry-api-key
+  apiKeySecret: loop-model-api-key
   apiKeySecretKey: api-key
   foundry:
     endpoint: ${FOUNDRY_ENDPOINT}

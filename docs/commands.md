@@ -24,7 +24,7 @@ kubectl get pods -n ate-system          # Agent Substrate (gVisor): all should b
 kubectl -n kagent get pods              # graphd, fetchd, scand, reconsd, loop-engine, kagent-*
 kubectl -n kagent get agents.api.kagent.dev            # loop-planner / loop-worker / loop-verifier should be READY=True
 kubectl -n kagent get remotemcpservers.api.kagent.dev  # every tool server ACCEPTED=True
-kubectl -n kagent get modelconfig                       # foundry-deepseek present
+kubectl -n kagent get modelconfig                       # loop-model present
 ```
 
 Green means: both nodes `Ready`, no `CrashLoopBackOff`, agents `READY=True`, MCP servers
@@ -174,13 +174,13 @@ kubectl -n kagent get secret loop-api-auth -o jsonpath='{.data.user}' | base64 -
 kubectl -n kagent get secret loop-api-auth -o jsonpath='{.data.password}' | base64 -d; echo
 
 # Presence check (exists? keys?) without revealing values
-kubectl -n kagent get secret loop-api-auth loop-tool-token foundry-api-key -o name
+kubectl -n kagent get secret loop-api-auth loop-tool-token loop-model-api-key -o name
 ```
 
 - `loop-api-auth`: control API auth. Empty password ⇒ the API is open (dev only).
 - `loop-tool-token`: shared secret between `graphd` and the tool servers (lease checks + output
   recording). Agents never see it.
-- `foundry-api-key`: the model provider key (consumed by the `foundry-deepseek` ModelConfig).
+- `loop-model-api-key`: the model provider key (consumed by the `loop-model` ModelConfig; see `.env` `MODEL_PROVIDER`).
 
 Current engine tunables (from the live deployment):
 

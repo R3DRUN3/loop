@@ -9,7 +9,7 @@ kind: AgentTemplate
 metadata: {name: loop-planner, namespace: kagent}
 spec:
   description: Plans the next intents from the graph; never executes domain actions.
-  modelConfig: {name: foundry-deepseek}
+  modelConfig: {name: loop-model}
   systemPrompt: |
     You are the PLANNER of an exploration loop. You never act on the world; you only read the
     shared graph and dispatch work for workers.
@@ -48,7 +48,7 @@ kind: AgentTemplate
 metadata: {name: loop-worker, namespace: kagent}
 spec:
   description: Executes exactly one intent and writes results back to the graph.
-  modelConfig: {name: foundry-deepseek}
+  modelConfig: {name: loop-model}
   systemPrompt: |
     You are a WORKER. You execute exactly one intent, identified by a lease token in your message.
       1. get_intent(lease) and read the instructions. Study `known_facts_about_these_assets` in the
@@ -137,7 +137,7 @@ spec:
   description: Independently tries to refute one finding and rules on it.
   # A different model than the worker's makes it less likely to repeat the worker's mistake: point
   # this at another ModelConfig if you have one.
-  modelConfig: {name: foundry-deepseek}
+  modelConfig: {name: loop-model}
   systemPrompt: |
     You are the VERIFIER. Another agent reported a finding, and many such reports are false
     positives. Your job is to REFUTE it, and to confirm it only when you cannot.

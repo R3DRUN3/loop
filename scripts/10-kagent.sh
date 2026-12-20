@@ -6,7 +6,7 @@
 # and a cluster-privileged tool server has no place next to a pentest platform.
 #
 # The installer reads a provider key; we install with a placeholder and use our
-# own Foundry ModelConfig (scripts/20-model.sh).
+# own ModelConfig for the provider chosen by MODEL_PROVIDER (scripts/20-model.sh).
 set -euo pipefail; cd "$(dirname "$0")/.."
 export OPENAI_API_KEY="${OPENAI_API_KEY:-placeholder-not-used}"
 NS="${KAGENT_NAMESPACE:-kagent}"

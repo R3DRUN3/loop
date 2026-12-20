@@ -53,8 +53,15 @@ what hasn't, and the known constraints, so nothing in the README over-promises.
   [`infra/eks/`](../infra/eks/).
 - **CRD field names against *your* kagent**: run `kubectl explain agenttemplate.spec` and
   `kubectl apply --dry-run=server -f deploy/` on your install to confirm.
-- **Tool calling on other models**: verified on Foundry DeepSeek; other `ModelConfig`s should work
-  but aren't exercised here.
+- **Tool calling on other models**: verified end-to-end on Foundry DeepSeek. Other providers are now
+  wired (`MODEL_PROVIDER` in `.env`; `foundry` and `openrouter` ship). OpenRouter lets one key reach
+  many models, but not every model tool-calls reliably enough to drive the loop, so pick one that
+  does. Record results here as more are exercised:
+
+  | provider | model | live run |
+  |---|---|---|
+  | foundry | DeepSeek | ✅ verified |
+  | openrouter | _(in progress)_ | — |
 
 ## Known constraints
 

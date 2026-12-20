@@ -46,9 +46,32 @@ The out-of-sandbox rationale (why tool pods, not worker-shell) is in [tools.md](
 
 ## Swap the model
 
-The LLM is a kagent `ModelConfig` (`deploy/10-model.yaml`) referenced by both agent templates. Point
-it at a different provider/deployment and re-run `scripts/20-model.sh` (no code changes). Keep the
-API key in a Secret / your gitignored `.env`.
+The LLM is a kagent `ModelConfig` (rendered from `deploy/providers/<MODEL_PROVIDER>.yaml`) referenced by
+both agent templates as the stable name `loop-model`. Pick a provider with `MODEL_PROVIDER` in `.env`,
+fill that provider's block, and re-run `scripts/20-model.sh` (no code changes). The agents never change
+because the ModelConfig name and its `loop-model-api-key` Secret are provider-neutral. Keep the API key
+in your shell / gitignored `.env`, never in a manifest.
+
+Shipped providers: `foundry` (default, Azure AI Foundry) and `openrouter`. Adding one is a new
+`deploy/providers/<name>.yaml` that renders a `ModelConfig` named `loop-model` backed by
+`loop-model-api-key`, plus a `KEY_VAR` case in `scripts/20-model.sh`.
+
+### OpenRouter (sweep many models with one key)
+
+OpenRouter is OpenAI-API-compatible, so it uses kagent's generic `provider: OpenAI` with
+`openAI.baseUrl` (lowercase `l` — the CRD prunes `baseURL` silently). One key reaches dozens of models
+by changing a single slug:
+
+```bash
+# .env
+MODEL_PROVIDER=openrouter
+OPENROUTER_MODEL=deepseek/deepseek-chat     # or anthropic/claude-sonnet-4, openai/gpt-4o, google/gemini-2.0-flash
+OPENROUTER_BASE_URL=https://openrouter.ai/api/v1
+OPENROUTER_API_KEY=sk-or-...                # or export it in your shell; `.env` is gitignored
+```
+
+loop's control flow depends on reliable tool-calling (the planner emits `add_intent`; workers call
+lease-gated tools), and models vary widely here, so pick a model that tool-calls well.
 
 ## Tune the loop
 
