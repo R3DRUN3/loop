@@ -38,7 +38,6 @@ untrusted data.
 > **Use only against authorised targets**.   
 > Loop has been tested end-to-end on a local k3s v1.37 + kagent 1.1.0 cluster, as well as on an [eks cluster](./infra/eks/).    
 > However, the software may still contain bugs, and the architecture might be subjected to change as development progresses.   
-> See [docs/status.md](docs/status.md) for exactly what is and isn't proven.  
 
 
 ---
@@ -300,7 +299,6 @@ loop is not a single-purpose tool. Some things it already does or is built to do
 | [Tools & networking](docs/tools.md) | The out-of-sandbox MCP pattern, egress model, fetchd/scand/reconsd |
 | [Security model](docs/security.md) | Trust boundaries, leases, evidence, least privilege, authorization |
 | [Extending loop](docs/extending.md) | Retarget to a new domain; add tool servers; swap models |
-| [Status & limitations](docs/status.md) | What is verified, what isn't, known constraints |
 
 
 

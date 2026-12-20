@@ -315,4 +315,4 @@ watch -n10 "curl -s -u \"\$AU:\$AP\" localhost:18090/api/tasks/$TID/state | pyth
 ---
 
 See also: [architecture.md](architecture.md) · [deployment.md](deployment.md) ·
-[security.md](security.md) · [tools.md](tools.md) · [status.md](status.md).
+[security.md](security.md) · [tools.md](tools.md) ·

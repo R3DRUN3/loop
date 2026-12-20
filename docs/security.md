@@ -171,4 +171,3 @@ version, so the planner cannot wake itself into a runaway loop.
 - **The sandbox is kagent's.** loop depends on the Agent Substrate actually sandboxing workers;
   verify the substrate is healthy on your platform ([deployment.md](deployment.md)).
 
-See also [status.md](status.md) for what has and hasn't been verified.
