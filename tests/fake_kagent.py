@@ -15,18 +15,22 @@ import json
 import os
 import re
 import sys
+import threading
+import uuid
 
 import httpx
 import uvicorn
 from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
-from starlette.responses import JSONResponse, PlainTextResponse
+from starlette.responses import JSONResponse, PlainTextResponse, StreamingResponse
 from starlette.routing import Route
 
 GRAPHD = os.environ["GRAPHD_URL"]
 FETCHD = os.environ["FETCHD_URL"]
 PORT = int(sys.argv[1])
 WAKES: dict[str, int] = {}  # per-task planner wake counter (for LATE_DISPATCH)
+CANCELS: list[str] = []            # A2A task ids the engine asked us to CancelTask
+STOP: dict[str, threading.Event] = {}  # task_id -> event an 'overrun' worker blocks on until cancelled
 PAGE = "apiVersion: v1\nkind: Pod\nmetadata:\n  name: web-1\nspec:\n  containers:\n  - name: web\n    resources: {}\n"
 USAGE = "https://kagent.dev/extensions/usage/v1"
 _id = 0
@@ -64,6 +68,10 @@ def planner(tid: str) -> int:
         return burn(goal)
     if "NEVER_JUDGE" in goal:
         return 1500
+    if "OVERRUN" in goal:
+        if not intents:
+            mcp("add_intent", {"task_id": tid, "title": "overrun probe", "instructions": "hang"})
+        return 1500
     if "LATE_DISPATCH" in goal:
         # whiff the first two wakes (dispatch nothing), then behave: the engine's planner_retries
         # must keep the task alive instead of declaring it exhausted on the first empty turn.
@@ -91,9 +99,16 @@ def planner(tid: str) -> int:
     return burn(goal)
 
 
-def worker(lease: str) -> int:
+def worker(lease: str, task_id: str = "") -> int:
     it = mcp("get_intent", {"lease": lease})
     title = it["title"]
+    if "overrun" in title:
+        # a hung worker: block (recording nothing) until the engine cancels our A2A turn -- STOP[task_id]
+        # is set by the CancelTask handler. The cap is a safety net so a failed test can't wedge forever.
+        ev = threading.Event()
+        STOP[task_id] = ev
+        ev.wait(timeout=30)
+        return 0
     if "crash" in title:
         return 1000  # returns without complete_intent
     if "enum" in title:
@@ -164,24 +179,56 @@ def verifier(lease: str) -> int:
     return 900
 
 
-async def handle(req):
-    body = await req.json()
-    text = body["params"]["message"]["parts"][0]["text"]
+def _task(task_id, state, out, tokens):
+    return {"id": task_id, "contextId": "c1", "status": {"state": state},
+            "artifacts": [{"parts": [{"text": out}]}], "metadata": {USAGE: {"totalTokens": tokens}}}
+
+
+def _run_agent(name, text, task_id):
+    """Run the scripted agent (blocks on HTTP, incl. fetchd calling back here) -> (tokens, state, out)."""
     try:
-        # scripted agents block on HTTP (incl. fetchd calling back to /page here): run off-loop
         if "lease:" in text:
-            agent = verifier if req.path_params["name"] == "loop-verifier" else worker
-            tokens = await run_in_threadpool(agent, re.search(r"lease: (\w+)", text).group(1))
+            lease = re.search(r"lease: (\w+)", text).group(1)
+            tokens = verifier(lease) if name == "loop-verifier" else worker(lease, task_id)
         else:
-            tokens = await run_in_threadpool(planner, re.search(r"Task id: (\S+)", text).group(1))
-        state, out = "TASK_STATE_COMPLETED", "ok"
+            tokens = planner(re.search(r"Task id: (\S+)", text).group(1))
+        return tokens, "TASK_STATE_COMPLETED", "ok"
     except Exception as e:  # surface script errors to the test log
         print("FAKE AGENT ERROR", repr(e), flush=True)
-        tokens, state, out = 0, "TASK_STATE_FAILED", repr(e)
-    return JSONResponse({"jsonrpc": "2.0", "id": body["id"], "result": {"task": {
-        "id": "t1", "contextId": "c1", "status": {"state": state},
-        "artifacts": [{"parts": [{"text": out}]}],
-        "metadata": {USAGE: {"totalTokens": tokens}}}}})
+        return 0, "TASK_STATE_FAILED", repr(e)
+
+
+async def handle(req):
+    body = await req.json()
+    method = body.get("method", "SendMessage")
+    if method == "CancelTask":  # the engine cancels an overrunning (or teardown-leftover) turn
+        tid = body["params"]["id"]
+        CANCELS.append(tid)
+        if tid in STOP:
+            STOP[tid].set()
+        return JSONResponse({"jsonrpc": "2.0", "id": body["id"],
+                             "result": _task(tid, "TASK_STATE_CANCELED", "cancelled", 0)})
+
+    text = body["params"]["message"]["parts"][0]["text"]
+    name = req.path_params["name"]
+    task_id = "t-" + uuid.uuid4().hex
+
+    if method == "SendStreamingMessage":
+        async def gen():
+            # emit the task id FIRST (one SSE event) so the engine can cancel this turn mid-flight,
+            # then run the agent off-loop and emit the final snapshot.
+            yield f"data: {json.dumps({'jsonrpc': '2.0', 'id': body['id'], 'result': {'task': _task(task_id, 'TASK_STATE_SUBMITTED', '', 0)}})}\n\n"
+            tokens, state, out = await run_in_threadpool(_run_agent, name, text, task_id)
+            yield f"data: {json.dumps({'jsonrpc': '2.0', 'id': body['id'], 'result': {'task': _task(task_id, state, out, tokens)}})}\n\n"
+        return StreamingResponse(gen(), media_type="text/event-stream")
+
+    # legacy non-streaming path (kept for completeness; the engine uses streaming)
+    tokens, state, out = await run_in_threadpool(_run_agent, name, text, task_id)
+    return JSONResponse({"jsonrpc": "2.0", "id": body["id"], "result": {"task": _task(task_id, state, out, tokens)}})
+
+
+async def cancels(_):
+    return JSONResponse({"count": len(CANCELS), "ids": CANCELS})
 
 
 async def page(_):
@@ -200,6 +247,7 @@ async def redir(_):
 
 
 app = Starlette(routes=[Route("/agents/{ns}/{name}", handle, methods=["POST"]),
+                        Route("/cancels", cancels, methods=["GET"]),
                         Route("/page", page, methods=["GET"]),
                         Route("/login", login_page, methods=["GET"]),
                         Route("/redir", redir, methods=["GET"])])

@@ -132,6 +132,7 @@ Three invariants are enforced in graphd, not in prompts:
 | `DEBOUNCE_S` | `3` (manifest sets `20`) | Quiet period before waking the planner after a graph change. Higher = fewer planner wakes = fewer full `graph_overview` re-reads = fewer tokens. |
 | `POLL_S` | `2` | Engine poll interval. |
 | `INTENT_TIMEOUT_S` | `420` | Per-intent worker timeout. Leases are claimed with a TTL of this + 30 s. |
+| `INTENT_GRACE_S` | `10` | Extra wall time past `INTENT_TIMEOUT_S` before the engine cancels an overrunning worker's A2A turn remotely (`CancelTask`). |
 | `PLANNER_TIMEOUT_S` | `300` | Planner call timeout. |
 | `PLANNER_RETRIES` | `2` | Empty planner turns (no work queued, no verdict) tolerated before wrap-up. |
 | `TASK_BUDGET_TOKENS` | `600000` (deploy sets `15000000`) | Total token budget per task. |

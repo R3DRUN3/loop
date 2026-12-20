@@ -196,6 +196,7 @@ Key knobs (set in `.env`, applied by `scripts/30-deploy.sh`):
 | `TASK_BUDGET_TOKENS` | per-task hard token ceiling | `15000000` (15M) |
 | `DEBOUNCE_S` | quiet window before waking the planner | `20` |
 | `INTENT_TIMEOUT_S` / `PLANNER_TIMEOUT_S` | per-intent / planner wake timeouts | `420` / `300` |
+| `INTENT_GRACE_S` | grace past `INTENT_TIMEOUT_S` before an overrunning worker turn is cancelled remotely | `10` |
 
 ### Token / cost knobs
 

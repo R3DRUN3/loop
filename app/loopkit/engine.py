@@ -35,6 +35,7 @@ class Cfg:
     debounce_s: float = field(default_factory=lambda: float(os.environ.get("DEBOUNCE_S", "3")))
     poll_s: float = field(default_factory=lambda: float(os.environ.get("POLL_S", "2")))
     intent_timeout_s: float = field(default_factory=lambda: float(os.environ.get("INTENT_TIMEOUT_S", "420")))
+    intent_grace_s: float = field(default_factory=lambda: float(os.environ.get("INTENT_GRACE_S", "10")))
     planner_timeout_s: float = field(default_factory=lambda: float(os.environ.get("PLANNER_TIMEOUT_S", "300")))
     budget_tokens: int = field(default_factory=lambda: int(os.environ.get("TASK_BUDGET_TOKENS", "600000")))
     reserve_tokens: int = field(default_factory=lambda: int(os.environ.get("RESERVE_TOKENS", "40000")))
@@ -87,41 +88,78 @@ class Engine:
             await self.g("POST", f"/api/tasks/{tid}/usage", json={"role": role, "tokens": tokens})
 
     # --------------------------------------------------------------- agents
-    async def wake_planner(self, tid: str, extra: str = "") -> None:
+    async def _cancel(self, holder: dict) -> None:
+        """Tell kagent to end a specific in-flight A2A turn, by the id learned from its stream."""
+        if holder and holder.get("task_id"):
+            await a2a.cancel(self.http, self.cfg.kagent, self.cfg.namespace, holder["agent"], holder["task_id"])
+
+    async def _cancel_live(self, live: dict[str, dict]) -> None:
+        for h in list(live.values()):
+            try:
+                await self._cancel(h)
+            except Exception:  # best effort: teardown must not raise
+                pass
+
+    async def _fail_if_running(self, iid: str, summary: str) -> None:
         try:
-            rep = await a2a.send(self.http, self.cfg.kagent, self.cfg.namespace, self.cfg.planner,
-                                 PLANNER_PROMPT.format(tid=tid, extra=extra), self.cfg.planner_timeout_s)
+            if (await self.g("GET", f"/api/intents/{iid}"))["status"] == "running":
+                await self.g("POST", f"/api/intents/{iid}", json={"status": "failed", "summary": summary[:300]})
+        except Exception:
+            pass
+
+    async def wake_planner(self, tid: str, live: dict[str, dict], extra: str = "") -> None:
+        holder = {"agent": self.cfg.planner, "task_id": ""}
+        live["planner"] = holder
+        try:
+            rep = await a2a.send_streaming(self.http, self.cfg.kagent, self.cfg.namespace, self.cfg.planner,
+                                           PLANNER_PROMPT.format(tid=tid, extra=extra), self.cfg.planner_timeout_s,
+                                           on_task_id=lambda t: holder.__setitem__("task_id", t))
             await self.usage(tid, "planner", rep.tokens)
             log.info("planner done state=%s tokens=%s", rep.state, rep.tokens)
         except Exception as e:  # a failed wake is not fatal; the loop will wake it again
             log.warning("planner wake failed: %r", e)
+        finally:
+            live.pop("planner", None)
 
-    async def run_worker(self, tid: str, it: dict) -> None:
+    async def run_worker(self, tid: str, it: dict, live: dict[str, dict]) -> None:
         iid = it["id"]
         # graphd queues a verifier intent for each new finding; a separate agent with a fresh context
         # runs it, so the worker that made a claim is never its judge
         role = it.get("role", "worker")
         agent, prompt = ((self.cfg.verifier, VERIFIER_PROMPT) if role == "verifier"
                          else (self.cfg.worker, WORKER_PROMPT))
+        # stream the turn so we learn its A2A task id and can cancel it; deadline is our patience,
+        # not the model's -- a busy turn streams tokens and would never read-time-out on its own.
+        holder = {"agent": agent, "task_id": ""}
+        live[iid] = holder
+        deadline = self.cfg.intent_timeout_s + self.cfg.intent_grace_s
         try:
-            rep = await asyncio.wait_for(
-                a2a.send(self.http, self.cfg.kagent, self.cfg.namespace, agent,
-                         prompt.format(lease=it["lease"]), self.cfg.intent_timeout_s),
-                self.cfg.intent_timeout_s + 10)
+            try:
+                rep = await asyncio.wait_for(
+                    a2a.send_streaming(self.http, self.cfg.kagent, self.cfg.namespace, agent,
+                                       prompt.format(lease=it["lease"]), deadline + 5,
+                                       on_task_id=lambda t: holder.__setitem__("task_id", t)),
+                    deadline)
+            except (asyncio.TimeoutError, TimeoutError):
+                # the remote actor overran our deadline. Its lease is already dead (ttl = intent_timeout
+                # + 30), so it can no longer write or use tools, but its A2A turn would keep running --
+                # and billing tokens -- until kagent ended it. Cancel it now.
+                await self._cancel(holder)
+                log.warning("worker overran on %s -> cancelled remote turn %s", iid, holder["task_id"] or "?")
+                await self._fail_if_running(iid, "worker overran the intent deadline; remote turn cancelled")
+                return
             await self.usage(tid, role, rep.tokens)
             if (await self.g("GET", f"/api/intents/{iid}"))["status"] == "running":
                 # worker returned without calling complete_intent
-                await self.g("POST", f"/api/intents/{iid}", json={
-                    "status": "failed", "summary": f"worker ended without complete_intent: {rep.text[:200]}"})
+                await self._fail_if_running(iid, f"worker ended without complete_intent: {rep.text[:200]}")
         except Exception as e:
             log.warning("worker failed on %s: %r", iid, e)
-            try:
-                if (await self.g("GET", f"/api/intents/{iid}"))["status"] == "running":
-                    await self.g("POST", f"/api/intents/{iid}", json={"status": "failed", "summary": f"worker error: {e!r}"[:300]})
-            except Exception:
-                pass
+            await self._cancel(holder)  # a stream/transport error may leave the remote turn running
+            await self._fail_if_running(iid, f"worker error: {e!r}")
+        finally:
+            live.pop(iid, None)
 
-    async def _drain(self, tid: str, running: set[asyncio.Task]) -> None:
+    async def _drain(self, tid: str, running: set[asyncio.Task], live: dict[str, dict]) -> None:
         """After the task is judged complete, finish the final planner turn's work instead of
         cancelling it. The planner may dispatch a last intent (e.g. publish the report to SysReptor)
         in the SAME turn it judges the goal; finalizing flips the task out of 'running', so without
@@ -137,7 +175,7 @@ class Engine:
             if len(live) < c.workers:
                 cl = await self.g("POST", f"/api/tasks/{tid}/claim", json={"ttl_s": c.intent_timeout_s + 30})
                 if cl["intent"]:
-                    running.add(asyncio.create_task(self.run_worker(tid, cl["intent"])))
+                    running.add(asyncio.create_task(self.run_worker(tid, cl["intent"], live)))
                     continue
             if not live:
                 return
@@ -155,6 +193,9 @@ class Engine:
         if n["requeued"]:
             log.info("requeued %s orphaned intents", n["requeued"])
         running: set[asyncio.Task] = set()
+        # in-flight A2A turns for THIS task, keyed by intent id (+ "planner"); each holder carries the
+        # agent and the turn's task id once its stream reveals it, so we can cancel it remotely.
+        live: dict[str, dict] = {}
         seen_version, last_change, wrapped, planner_task = -1, 0.0, False, None
         wrapup_idle_rounds = 0
         empty_rounds = 0  # consecutive planner turns that left nothing to claim and no verdict
@@ -188,7 +229,7 @@ class Engine:
                                       json={"ttl_s": c.intent_timeout_s + 30})
                     if not cl["intent"]:
                         break
-                    running.add(asyncio.create_task(self.run_worker(tid, cl["intent"])))
+                    running.add(asyncio.create_task(self.run_worker(tid, cl["intent"], live)))
                     empty_rounds = 0  # real work exists: the planner is not stalled. Do NOT mark the
                     # planner dirty here: claiming does not change the graph, so waking it now would
                     # re-read the whole overview for nothing. A worker write bumps graph_version and
@@ -198,7 +239,7 @@ class Engine:
             quiet = time.time() - last_change >= c.debounce_s
             if planner_dirty and planner_idle and quiet:
                 planner_dirty = False
-                planner_task = asyncio.create_task(self.wake_planner(tid, WRAPUP if wrapped else ""))
+                planner_task = asyncio.create_task(self.wake_planner(tid, live, WRAPUP if wrapped else ""))
                 if wrapped:
                     wrapup_idle_rounds += 1
                 await asyncio.sleep(0)  # let it start
@@ -230,7 +271,11 @@ class Engine:
         # stop as soon as possible and run no further intents.
         final = (await self.state(tid))["status"]
         if final in ("done", "exhausted"):
-            await self._drain(tid, running)
+            await self._drain(tid, running, live)
+        # Stop any A2A turns still in flight for this task REMOTELY first: cancelling the local
+        # asyncio tasks only drops our stream, leaving the remote actor running (and billing) until
+        # kagent ends it. _cancel_live ends those turns; then we drop our local coroutines.
+        await self._cancel_live(live)
         for t in running:
             t.cancel()
         if planner_task and not planner_task.done():

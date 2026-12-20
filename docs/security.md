@@ -50,9 +50,12 @@ to `failed`. Completing, failing or requeueing an intent clears its lease.
 
 The same lease gates the **tools**. Every `fetchd`/`scand`/`reconsd` tool takes `lease` and asks graphd
 (`/api/leases/check`) before it runs, so a worker whose lease expired or was completed can't keep
-scanning. If graphd can't be reached, the tool refuses to run (fail closed). The A2A turn of an
-overrunning actor is not cancelled remotely: it can still use tokens until kagent ends it, but it
-can't act or write.
+scanning. If graphd can't be reached, the tool refuses to run (fail closed). An actor that overruns is
+also **cancelled remotely**: the engine streams each worker/planner turn (A2A `SendStreamingMessage`),
+learns the turn's task id from its first event, and once the turn passes its deadline
+(`INTENT_TIMEOUT_S + INTENT_GRACE_S`) — or when the task ends — issues `CancelTask`, so the turn stops
+instead of billing tokens until kagent ends it. Its lease is already dead by then, so it could not act
+or write regardless.
 
 ## Evidence-required findings
 

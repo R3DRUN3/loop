@@ -759,14 +759,24 @@ def run_task(goal, timeout=90, **engine_env):
                    json={"goal": goal, "seed_assets": ["pod:demo/seed"], "seed": False}).json()["task_id"]
     env = {"GRAPHD_URL": GRAPHD, "KAGENT_URL": f"http://127.0.0.1:{K_PORT}", "DEBOUNCE_S": "0.3",
            "POLL_S": "0.2", "WORKERS": "2", **{k: str(v) for k, v in engine_env.items()}}
-    spawn(["-m", "loopkit.engine"], env, "engine")
-    end = time.time() + timeout
-    while time.time() < end:
-        st = httpx.get(f"{GRAPHD}/api/tasks/{t}/state").json()
-        if st["status"] != "running":
-            return t, st
-        time.sleep(0.3)
-    return t, httpx.get(f"{GRAPHD}/api/tasks/{t}/state").json()
+    eng = spawn(["-m", "loopkit.engine"], env, "engine")
+    try:
+        end = time.time() + timeout
+        while time.time() < end:
+            st = httpx.get(f"{GRAPHD}/api/tasks/{t}/state", timeout=10).json()
+            if st["status"] != "running":
+                return t, st
+            time.sleep(0.3)
+        return t, httpx.get(f"{GRAPHD}/api/tasks/{t}/state", timeout=10).json()
+    finally:
+        # stop this run's engine so engines don't pile up and race graphd across cases
+        eng.terminate()
+        try:
+            eng.wait(timeout=5)
+        except Exception:
+            eng.kill()
+        if eng in procs:
+            procs.remove(eng)
 
 
 def main():
@@ -882,6 +892,14 @@ def main():
         # --- 3 budget
         t3, st3 = run_task("BURN tokens", TASK_BUDGET_TOKENS=100000, RESERVE_TOKENS=10000)
         check(st3["status"] == "timeout", f"budget exceeded -> timeout ({st3['status']})")
+
+        # --- 3b remote cancellation: a worker that overruns its deadline has its A2A turn cancelled
+        # remotely (not just locally abandoned), so an overrunning actor stops instead of billing on.
+        before = httpx.get(f"{FAKE}/cancels").json()["count"]
+        tov, stov = run_task("OVERRUN hang", timeout=40, INTENT_TIMEOUT_S=1, INTENT_GRACE_S=1, PLANNER_RETRIES=0)
+        after = httpx.get(f"{FAKE}/cancels").json()["count"]
+        check(after > before and stov["failed"] >= 1,
+              f"overrunning worker's A2A turn is cancelled remotely and its intent fails ({after - before} cancel(s), {stov['failed']} failed)")
 
         # --- 4 forged lease
         r = httpx.post(f"{GRAPHD}/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
